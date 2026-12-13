@@ -66,6 +66,9 @@ public final class Connector: Sendable {
 
   public func getResolution() -> Int { resolution }
 
+  /// Not in Mozc: the number of ids (the matrix is `size` × `size`; genmai-datagen dump-dictionary).
+  public var size: Int { rows.count }
+
   private struct Metadata {
     static let kByteSize = 8
 

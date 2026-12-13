@@ -975,3 +975,27 @@ public final class SystemDictionary: DictionaryInterface, Sendable {
     }
   }
 }
+
+// Not in Mozc: enumeration of the whole dictionary (genmai-datagen dump-dictionary).
+extension SystemDictionary {
+  /// Calls `body` with every token of the dictionary, key by key in key id order (the tokens of a key in their
+  /// stored order), spelling corrections included.
+  public func forEachToken(_ body: (Token) -> Void) {
+    var scan = TokenScanIterator(codec, tokenArray)
+    var lastKeyId = -1
+    while !scan.done() {
+      let keyId = scan.get().index
+      if keyId != lastKeyId {
+        lastKeyId = keyId
+        let key = codec.decodeKey(keyTrie.restoreKeyString(keyId: keyId))
+        var iter = TokenDecodeIterator(
+          codec, _valueTrie, frequentPos, key, tokenArray.bytes, tokenArray.offset(keyId))
+        while !iter.done() {
+          body(iter.token)
+          iter.next()
+        }
+      }
+      scan.next()
+    }
+  }
+}

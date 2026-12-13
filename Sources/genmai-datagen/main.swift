@@ -6,6 +6,7 @@
 
 import Foundation
 import GenmaiBase
+import GenmaiCore
 import GenmaiDataGen
 
 func usage() -> Never {
@@ -26,6 +27,16 @@ func usage() -> Never {
                                       [--sudachi-small small_lex.csv] [--sudachi-core core_lex.csv]
           Writes the proper nouns of KEN_ALL.CSV / SudachiDict that the OSS dictionary lacks (GenExtraDictionary).
       genmai-datagen diff ACTUAL.data EXPECTED.data
+      genmai-datagen dump-dictionary --data FILE.data --output-dir DIR [--connection]
+          Writes the dictionaries of a data set as text, in Mozc's dictionary format (reading, lid, rid, cost,
+          surface[, SPELLING_CORRECTION]; tab separated): dictionary.txt (system dictionary) and
+          suffix_dictionary.txt; with --connection also connection_single_column.txt (the number of ids, then the
+          transition cost of every rid, lid pair, rid-major).
+      genmai-datagen build-dictionary --base BASE.data --dictionary FILE[,FILE...] [--suffix FILE] --output FILE.data
+          Writes BASE.data with its system dictionary rebuilt from dictionary texts (dump-dictionary's
+          dictionary.txt, edited or extended) and, with --suffix, its suffix dictionary from suffix_dictionary.txt.
+          Every other section (connection matrix, POS data, rewriter data, ...) is BASE.data's, so the ids must
+          be BASE.data's.
     defaults: --src-root ./Vendor/mozc/src; --usage-dict omitted = no usage sections.
     """
   FileHandle.standardError.write(Data((text + "\n").utf8))
@@ -43,7 +54,7 @@ while i < args.count {
   let a = args[i]
   if a.hasPrefix("--") {
     let key = String(a.dropFirst(2))
-    if key == "timings" {
+    if key == "timings" || key == "connection" {
       flags.insert(key)
     } else if let eq = key.firstIndex(of: "=") {
       options[String(key[..<eq])] = String(key[key.index(after: eq)...])
@@ -187,6 +198,35 @@ do {
       exit(1)
     }
     print("identical")
+  case "dump-dictionary":
+    guard let data = options["data"], let dir = options["output-dir"] else { usage() }
+    try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    let image = try FileUtil.getContentBytes(data)
+    let dataManager = try DataManager.createFromArray(DataView(copying: image), magic: DictionaryText.magic(of: image))
+    func write(_ name: String, _ text: String, _ count: Int, _ unit: String) throws {
+      let path = (dir as NSString).appendingPathComponent(name)
+      try FileUtil.setContents(path, Array(text.utf8))
+      print("wrote \(path) (\(count) \(unit))")
+    }
+    let dump = try DictionaryText.dump(dataManager)
+    try write("dictionary.txt", dump.dictionary, dump.dictionaryEntries, "entries")
+    try write("suffix_dictionary.txt", dump.suffixDictionary, dump.suffixDictionaryEntries, "entries")
+    if flags.contains("connection") {
+      let text = try DictionaryText.connection(dataManager)
+      try write("connection_single_column.txt", text, Int(text.prefix(while: { $0 != "\n" })) ?? 0, "ids")
+    }
+  case "build-dictionary":
+    guard let base = options["base"], let dictionary = options["dictionary"], let output = options["output"] else {
+      usage()
+    }
+    let start = Date()
+    let (image, entries) = try DictionaryText.rebuild(
+      base: try FileUtil.getContentBytes(base), dictionaryFiles: dictionary, suffixFile: options["suffix"])
+    try FileUtil.setContents(output, image)
+    print(
+      String(
+        format: "wrote %@ (%d bytes, %d dictionary entries) in %.1f s", output as NSString, image.count, entries,
+        Date().timeIntervalSince(start)))
   default:
     usage()
   }

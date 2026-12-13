@@ -22,6 +22,14 @@ Code, comments and docs are in English.
   `NOTICE.html` = Mozc's + SudachiDict's notices). `Tools/fetch_dictionary.sh` downloads it at the tag and SHA-256
   pinned in the script (a new dictionary: upload, tag, update both); the bundle scripts call it.
   `DATA_SET=<file> Tools/make_ime_bundle.sh` bundles another set (e.g. the extended one or Mozc's) to compare.
+  Its source text is not kept: `genmai-datagen dump-dictionary --data FILE.data --output-dir DIR [--connection]`
+  writes any data set's system and suffix dictionaries in Mozc's dictionary format (and the connection matrix),
+  with the costs the engine uses (the codec stores some costs without their low 8 bits), e.g. for the training side.
+  `genmai-datagen build-dictionary --base BASE.data --dictionary FILE[,FILE...] [--suffix FILE] --output FILE.data`
+  goes back: BASE.data with its system (and suffix) dictionary rebuilt from the edited text; every other section
+  (connection matrix, POS data, rewriter data) is the base's, so the text uses its ids. A dump rebuilt on its base
+  is byte-identical to it (`DictionaryText`, `DictionaryTextTests`). A new dictionary release: dump, edit,
+  build-dictionary on the current set, then upload and pin it (`Tools/fetch_dictionary.sh`).
 - **Extended data set (not in Mozc)**: `Tools/build_data.sh --extended` also writes `Data/genmai_extended.data`
   (formerly the bundled set): the OSS set + an extra dictionary
   (`genmai-datagen extra-dictionary`, `GenExtraDictionary.swift`; ~67k proper nouns the OSS dictionary lacks:

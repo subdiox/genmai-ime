@@ -63,7 +63,7 @@ let package = Package(
       name: "GenmaiDataGen", dependencies: ["GenmaiBase", "GenmaiStorage", "GenmaiProtocol", "GenmaiCore"],
       swiftSettings: swiftSettings),
     .executableTarget(
-      name: "genmai-datagen", dependencies: ["GenmaiDataGen", "GenmaiBase"], swiftSettings: swiftSettings),
+      name: "genmai-datagen", dependencies: ["GenmaiDataGen", "GenmaiCore", "GenmaiBase"], swiftSettings: swiftSettings),
     .executableTarget(
       name: "genmai-engine",
       dependencies: ["GenmaiBase", "GenmaiStorage", "GenmaiProtocol", "GenmaiCore", "GenmaiSession"],
