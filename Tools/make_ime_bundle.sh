@@ -11,11 +11,11 @@
 #   Genmai.app/Contents/Resources/*.tiff, *.icns   <- data/images/mac (input mode icons, product icon, logo)
 #   Genmai.app/Contents/Resources/{English,Japanese}.lproj/InfoPlist.strings
 #   Genmai.app/Contents/Resources/credits_en.html  <- data/installer/credits_en.html (+ Tools/assets/
-#                                                   credits_extended.html for the extended data set)
-#   Genmai.app/Contents/Resources/genmai.data        <- Data/genmai_extended.data (the OSS data set + the extra
-#                                                   proper nouns, Tools/build_data.sh --extended); OssDataManager
-#                                                   finds it via Bundle.main (the Genmai app finds it next to
-#                                                   itself)
+#                                                   credits_extended.html for the optimized / extended sets)
+#   Genmai.app/Contents/Resources/genmai.data        <- Data/genmai_optimized.data (the optimized data set,
+#                                                   downloaded by Tools/fetch_dictionary.sh from Hugging Face);
+#                                                   OssDataManager finds it via Bundle.main (the Genmai app finds
+#                                                   it next to itself)
 #   Genmai.app/Contents/Resources/Genmai.app       <- GenmaiApp (config dialog, dictionary tool, word register,
 #                                                   about, error, update), named after the product so that the
 #                                                   Dock, the app switcher and Activity Monitor show "Genmai"
@@ -25,12 +25,11 @@
 # All bundles are ad-hoc code signed, or with CODESIGN_IDENTITY (a "Developer ID Application" identity, with the
 # hardened runtime and a secure timestamp, as notarization requires; Tools/make_installer_pkg.sh --release).
 #
-# Usage: Tools/make_ime_bundle.sh [--debug] [--build-data]
-#   --build-data                 first (re)builds Data/genmai_extended.data with Tools/build_data.sh --oss
-#                                --extended (Swift genmai-datagen; no Bazel needed).
+# Usage: Tools/make_ime_bundle.sh [--debug]
 #   UPSTREAM_SRC=<path to mozc/src>  defaults to Vendor/mozc/src (the git submodule).
-#   DATA_SET=<path>             the data set to bundle, defaults to Data/genmai_extended.data (Data/genmai.data
-#                                = Mozc's own, e.g. to compare).
+#   DATA_SET=<path>             the data set to bundle, defaults to Data/genmai_optimized.data (fetched with
+#                                Tools/fetch_dictionary.sh when missing or outdated); e.g. Data/genmai_extended.data
+#                                (Tools/build_data.sh --oss --extended) or Data/genmai.data (Mozc's own) to compare.
 #   BUILD_PATH=<dir>             the SwiftPM build directory, defaults to .build-bundle.
 #   CODESIGN_IDENTITY=<identity> sign every bundle with this identity instead of ad hoc (also passed to
 #                                Tools/make_uninstaller_bundle.sh).
@@ -47,11 +46,9 @@ set -euo pipefail
 ROOT=${0:A:h:h}
 UPSTREAM_SRC=${UPSTREAM_SRC:-$ROOT/Vendor/mozc/src}
 CONFIGURATION=release
-BUILD_DATA=0
 for arg in "$@"; do
   case $arg in
     --debug) CONFIGURATION=debug ;;
-    --build-data) BUILD_DATA=1 ;;
   esac
 done
 BUILD_PATH=${BUILD_PATH:-$ROOT/.build-bundle}
@@ -68,14 +65,12 @@ VERSION=$(sed -n 's/.*kProductVersion = "\(.*\)"/\1/p' "$ROOT/Sources/GenmaiBase
 SHORT_VERSION=$VERSION
 COPYRIGHT="Copyright © 2026 subdiox"
 
-DATA_SET=${DATA_SET:-$ROOT/Data/genmai_extended.data}
-if (( BUILD_DATA )); then
-  echo "==> Tools/build_data.sh --oss --extended (genmai-datagen)"
-  "$ROOT/Tools/build_data.sh" --oss --extended --output-dir "${DATA_SET:h}"
-  [[ ${DATA_SET:t} == genmai_extended.data ]] || mv -f "${DATA_SET:h}/genmai_extended.data" "$DATA_SET"
+if [[ -z ${DATA_SET:-} ]]; then
+  DATA_SET=$ROOT/Data/genmai_optimized.data
+  "$ROOT/Tools/fetch_dictionary.sh" --output "$DATA_SET"
 fi
 if [[ ! -f $DATA_SET ]]; then
-  echo "error: data set not found at $DATA_SET (pass --build-data, run Tools/build_data.sh, or set DATA_SET)" >&2
+  echo "error: data set not found at $DATA_SET (run Tools/build_data.sh or unset DATA_SET)" >&2
   exit 1
 fi
 
@@ -131,7 +126,7 @@ if [[ -f $UPSTREAM_SRC/data/installer/credits_en.html ]]; then
   if [[ ${DATA_SET:t} == genmai.data ]]; then
     cp "$UPSTREAM_SRC/data/installer/credits_en.html" "$OUT/Contents/Resources/"
   else
-    # the extended data set's extra dictionary: SudachiDict's notice before </body>
+    # the optimized / extended data set's extra dictionary: SudachiDict's notice before </body>
     awk -v extra="$ROOT/Tools/assets/credits_extended.html" \
       '/<\/body><\/html>/ { while ((getline line < extra) > 0) print line } { print }' \
       "$UPSTREAM_SRC/data/installer/credits_en.html" >| "$OUT/Contents/Resources/credits_en.html"

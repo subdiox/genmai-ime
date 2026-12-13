@@ -1,7 +1,7 @@
 # The iOS app and its keyboard extension. Generate the Xcode project with `xcodegen --spec iOS/project.yml`
 # (Tools/make_ios_project.sh). Both targets are thin: the code is in the Swift package at the repository root
-# (GenmaiIOSApp, GenmaiIOSKeyboard → GenmaiIOS → the shared engine). Data/genmai_extended.data must exist
-# (Tools/build_data.sh); it is bundled in the app, where the keyboard extension finds it.
+# (GenmaiIOSApp, GenmaiIOSKeyboard → GenmaiIOS → the shared engine). Tools/make_ios_project.sh fetches
+# Data/genmai_optimized.data (Tools/fetch_dictionary.sh); it is bundled in the app, where the keyboard extension finds it.
 name: Genmai
 options:
   bundleIdPrefix: io.github.subdiox.genmai

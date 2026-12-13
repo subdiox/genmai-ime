@@ -15,8 +15,15 @@ Code, comments and docs are in English.
   ports of every upstream data generator, `Sources/GenmaiDataGen`) and writes `Data/genmai.data` /
   `Data/mock_genmai.data` (git-ignored), byte-identical to the upstream Bazel outputs. The zip code CSVs and the
   usage dictionary are downloaded (pinned, sha256-checked) into `Data/external/` (git-ignored).
-- **Extended data set (not in Mozc)**: `Tools/build_data.sh --extended` also writes `Data/genmai_extended.data`, the
-  set the IME bundles (`Tools/make_ime_bundle.sh`, release workflow): the OSS set + an extra dictionary
+- **Bundled data set: `Data/genmai_optimized.data`** (not in Mozc), the set the IME and the iOS app bundle
+  (`Tools/make_ime_bundle.sh`, `Tools/make_ios_project.sh`, release workflow): the extended set's sources, optimized
+  for conversion accuracy, built outside this repository and published on the Hugging Face dataset
+  [subdiox/genmai-dictionary](https://huggingface.co/datasets/subdiox/genmai-dictionary) (release tags vX.Y.Z,
+  `NOTICE.html` = Mozc's + SudachiDict's notices). `Tools/fetch_dictionary.sh` downloads it at the tag and SHA-256
+  pinned in the script (a new dictionary: upload, tag, update both); the bundle scripts call it.
+  `DATA_SET=<file> Tools/make_ime_bundle.sh` bundles another set (e.g. the extended one or Mozc's) to compare.
+- **Extended data set (not in Mozc)**: `Tools/build_data.sh --extended` also writes `Data/genmai_extended.data`
+  (formerly the bundled set): the OSS set + an extra dictionary
   (`genmai-datagen extra-dictionary`, `GenExtraDictionary.swift`; ~67k proper nouns the OSS dictionary lacks:
   municipality / town names of KEN_ALL.CSV, SudachiDict 20261015 small_lex + core_lex proper nouns (person names
   from small_lex only; core's ~180k mostly rare names flood common readings), no addresses (prefecture / city +
@@ -367,7 +374,7 @@ the app executables and the uninstaller are not built for iOS. **Every change mu
   `<profile>/keyboard.json` (`KeyboardSettings`). The keyboard requests Full Access (RequestsOpenAccess): Apple
   gives a keyboard the shared container (and haptics) only with it; without it the keyboard converts with the
   bundled data set and default settings and keeps no learning.
-- **Data:** the extended data set (`Data/genmai_extended.data`, copied to `build/ios/genmai.data` by
+- **Data:** the optimized data set (`Data/genmai_optimized.data`, fetched and copied to `build/ios/genmai.data` by
   `Tools/make_ios_project.sh`, with credits_en.html + SudachiDict's notice) is bundled in the app; the extension
   finds it in the containing app (`OssDataManager.bundleDataPath`, `*.appex` → `../../`).
 - **AI conversion:** the same Core ML decoder and hook as on macOS. The app's settings screen "AI conversion"

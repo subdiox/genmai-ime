@@ -65,11 +65,10 @@ jobs:
           path: |
             .build-bundle/checkouts
             .build-bundle/repositories
-            Data/external
-          key: spm-${{ runner.os }}-${{ hashFiles('Package.resolved', 'Tools/build_data.sh') }}
+          key: spm-${{ runner.os }}-${{ hashFiles('Package.resolved') }}
 
-      - name: Data set (genmai-datagen; the shipped set has the extra dictionary)
-        run: Tools/build_data.sh --oss --extended
+      - name: Data set (the optimized set from Hugging Face, pinned in Tools/fetch_dictionary.sh)
+        run: Tools/fetch_dictionary.sh
 
       - name: Import signing certificates
         env:
