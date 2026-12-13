@@ -443,10 +443,17 @@ table; use "…" and "ユーザー".
 - Releases: GitHub releases of subdiox/genmai-ime, tag vX.Y.Z (= `kProductVersion`; the first public release is
   1.0.0, earlier releases were removed), asset `Genmai.pkg` (the update check takes any `.pkg`), so
   `releases/latest/download/Genmai.pkg` is always the newest package.
-  Normally made by the GitHub Actions workflow `.github/workflows/release.yml`: bump `kProductVersion`, commit, push
-  the tag `vX.Y.Z`; the workflow (macos-26 runner, newest Xcode ≥ 26) builds the data set and the
-  package and creates the release (a manual run only builds and keeps the package as an artifact).
-  `Tools/make_release.sh [--publish]` does the same locally. The package installs where the user chose (see
+  Bump `kProductVersion`, commit, push, then publish the release `vX.Y.Z` (github.com, or
+  `Tools/make_release.sh --publish`, which tags and creates it); the GitHub Actions workflow
+  `.github/workflows/release.yml` (on `release: published`; macos-26 runner, newest Xcode ≥ 26) builds the data set
+  and the package with `Tools/make_installer_pkg.sh --release` and uploads `Genmai.pkg` to the release (a manual run
+  is a dry run that keeps the package as an artifact). Until the package is attached the update check skips the
+  release. **Signing / notarization** (`--release`): the three bundles are signed with "Developer ID Application"
+  (`CODESIGN_IDENTITY`, hardened runtime, timestamp, inside out), the package with "Developer ID Installer"
+  (`PKG_SIGN_IDENTITY`, productsign), then `notarytool submit --wait` (API key `ASC_API_KEY_*` in CI, keychain
+  profile `notary` locally; the log is printed on failure) and `stapler staple`. A package needs the *Installer*
+  certificate: the Application one cannot sign a .pkg. CI imports both from the secrets `DEVELOPER_ID_P12_*` and
+  `DEVELOPER_ID_INSTALLER_P12_*` (`signing-secrets store-installer` / `sync`). The package installs where the user chose (see
   "Install location") and opens the
   welcome window (app screen `welcome`, `GenmaiGUI/Welcome`: how to switch to Genmai, "Turn On AI Conversion" =
   model download + `enabled`) once per user (marker `<profile>/welcome_shown`).

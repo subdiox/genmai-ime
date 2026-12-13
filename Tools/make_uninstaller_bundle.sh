@@ -5,11 +5,12 @@
 # mac/Uninstaller/Info.plist, icon product_icon.icns). The xib dialogs are a SwiftUI window compiled into the
 # executable, so there is no Dialogs.nib and NSMainNibFile is dropped from the Info.plist. Upstream's
 # {English,Japanese}.lproj/InfoPlist.strings (which name Mozc) are replaced by Genmai's own {en,ja}.lproj
-# names. The bundle is ad-hoc code signed.
+# names. The bundle is ad-hoc code signed, or with CODESIGN_IDENTITY (Developer ID, hardened runtime, timestamp).
 #
 # Usage: Tools/make_uninstaller_bundle.sh [--debug]
 #   UPSTREAM_SRC=<path to mozc/src>  defaults to Vendor/mozc/src (the git submodule).
 #   BUILD_PATH=<dir>             the SwiftPM build directory, defaults to .build-bundle.
+#   CODESIGN_IDENTITY=<identity> sign with this identity (e.g. "Developer ID Application") instead of ad hoc.
 # Nothing is installed or run; Tools/make_ime_bundle.sh puts the bundle into Genmai.app/Contents/Resources (the
 # settings open it from there).
 set -euo pipefail
@@ -74,8 +75,15 @@ write_info_plist_strings() {
 write_info_plist_strings en "Uninstall $PRODUCT_NAME"
 write_info_plist_strings ja "${PRODUCT_NAME}のアンインストール"
 
-echo "==> codesign (ad hoc)"
-codesign --force --sign - --timestamp=none "$OUT"
+CODESIGN_IDENTITY=${CODESIGN_IDENTITY:--}
+if [[ $CODESIGN_IDENTITY == - ]]; then
+  echo "==> codesign (ad hoc)"
+  codesign --force --sign - --timestamp=none "$OUT"
+else
+  # Notarization requires the hardened runtime and a secure timestamp.
+  echo "==> codesign ($CODESIGN_IDENTITY)"
+  codesign --force --sign "$CODESIGN_IDENTITY" --options runtime --timestamp "$OUT"
+fi
 codesign --verify --strict "$OUT"
 
 echo "==> done: $OUT"

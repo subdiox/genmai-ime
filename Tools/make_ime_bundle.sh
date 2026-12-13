@@ -22,7 +22,8 @@
 #   Genmai.app/Contents/Resources/UninstallGenmai.app <- Tools/make_uninstaller_bundle.sh, opened from the
 #                                                   settings (General › Uninstall Genmai…); nothing is put in
 #                                                   /Applications
-# All bundles are ad-hoc code signed.
+# All bundles are ad-hoc code signed, or with CODESIGN_IDENTITY (a "Developer ID Application" identity, with the
+# hardened runtime and a secure timestamp, as notarization requires; Tools/make_installer_pkg.sh --release).
 #
 # Usage: Tools/make_ime_bundle.sh [--debug] [--build-data]
 #   --build-data                 first (re)builds Data/genmai_extended.data with Tools/build_data.sh --oss
@@ -31,6 +32,8 @@
 #   DATA_SET=<path>             the data set to bundle, defaults to Data/genmai_extended.data (Data/genmai.data
 #                                = Mozc's own, e.g. to compare).
 #   BUILD_PATH=<dir>             the SwiftPM build directory, defaults to .build-bundle.
+#   CODESIGN_IDENTITY=<identity> sign every bundle with this identity instead of ad hoc (also passed to
+#                                Tools/make_uninstaller_bundle.sh).
 # After assembling, `GenmaiIME --self_test` is run from the bundle (loads the bundled data set, converts a few
 # sentences with a temporary user profile, with AI conversion off and, if the model is installed, on; nothing is
 # registered or installed).
@@ -199,12 +202,20 @@ PLIST
 plutil -lint "$TOOL/Contents/Info.plist" >/dev/null
 
 echo "==> UninstallGenmai.app (Tools/make_uninstaller_bundle.sh)"
-BUILD_PATH=$BUILD_PATH "$ROOT/Tools/make_uninstaller_bundle.sh" ${${CONFIGURATION:#release}:+--debug}
+BUILD_PATH=$BUILD_PATH CODESIGN_IDENTITY=${CODESIGN_IDENTITY:--} "$ROOT/Tools/make_uninstaller_bundle.sh" ${${CONFIGURATION:#release}:+--debug}
 ditto "$ROOT/build/UninstallGenmai.app" "$OUT/Contents/Resources/UninstallGenmai.app"
 
-echo "==> codesign (ad hoc)"
-codesign --force --sign - --timestamp=none "$TOOL"
-codesign --force --sign - --timestamp=none "$OUT"
+# Inside out: the uninstaller was signed by its script, then the dialogs app, then the input method.
+CODESIGN_IDENTITY=${CODESIGN_IDENTITY:--}
+if [[ $CODESIGN_IDENTITY == - ]]; then
+  echo "==> codesign (ad hoc)"
+  CODESIGN_FLAGS=(--sign - --timestamp=none)
+else
+  echo "==> codesign ($CODESIGN_IDENTITY)"
+  CODESIGN_FLAGS=(--sign "$CODESIGN_IDENTITY" --options runtime --timestamp)
+fi
+codesign --force $CODESIGN_FLAGS "$TOOL"
+codesign --force $CODESIGN_FLAGS "$OUT"
 codesign --verify --strict --deep "$OUT"
 
 echo "==> self test (bundled data set)"

@@ -28,15 +28,24 @@
 # conclusion pages, referenced by distribution.xml) plus background.tiff, the app icon (128 pt, 1x and 2x) made
 # here from Tools/assets/genmai.icns and shown at the bottom left of the Installer window in both appearances.
 #
-# Signing: the app bundles are ad-hoc signed by the bundle scripts. The .pkg itself is unsigned unless
-# PKG_SIGN_IDENTITY names a "Developer ID Installer" identity (then productsign is run, like build_package.py
-# with --codesign_identity); an ad-hoc signature does not exist for packages. An unsigned package that was not
-# downloaded (no quarantine attribute) installs with `sudo installer -pkg build/Genmai.pkg -target /` or by
-# opening it; a downloaded one needs right click > Open. This script never installs anything.
+# Signing and notarization (not in Mozc's script): by default the app bundles are ad-hoc signed by the bundle
+# scripts and the .pkg is unsigned (an ad-hoc signature does not exist for packages). An unsigned package that was
+# not downloaded (no quarantine attribute) installs with `sudo installer -pkg build/Genmai.pkg -target /` or by
+# opening it; a downloaded one is refused by Gatekeeper. --release makes the distributable package: the bundles are
+# signed with "Developer ID Application" (hardened runtime, secure timestamp; CODESIGN_IDENTITY), the package with
+# "Developer ID Installer" (productsign; PKG_SIGN_IDENTITY), then the package is notarized (notarytool, which also
+# covers the bundles inside) and the ticket is stapled to it. Both identities must be in the keychain (the release
+# workflow imports them from .p12 secrets). Notarization authenticates with the App Store Connect API key
+# ASC_API_KEY_PATH / ASC_API_KEY_ID / ASC_API_ISSUER_ID if set (CI), else with the notarytool keychain profile
+# NOTARY_PROFILE (default "notary"; `xcrun notarytool store-credentials notary`). This script never installs anything.
 #
-# Usage: Tools/make_installer_pkg.sh [--skip-build]
+# Usage: Tools/make_installer_pkg.sh [--skip-build] [--release]
 #   --skip-build   reuse build/Genmai.app and build/UninstallGenmai.app instead of running the bundle scripts.
-#   PKG_SIGN_IDENTITY=<identity>  sign the package with productsign.
+#   --release      sign with the Developer ID identities and notarize (see above).
+#   CODESIGN_IDENTITY=<identity>  sign the bundles with this identity (default: ad hoc, or "Developer ID
+#                  Application" with --release).
+#   PKG_SIGN_IDENTITY=<identity>  sign the package with productsign (default: unsigned, or "Developer ID Installer"
+#                  with --release).
 set -euo pipefail
 
 ROOT=${0:A:h:h}
@@ -52,7 +61,33 @@ PKG_NAME=$PRODUCT_NAME.pkg  # configured in distribution.xml
 APP_PATH="/Library/Input Methods/$PRODUCT_NAME.app"
 VERSION=$(sed -n 's/.*kProductVersion = "\(.*\)"/\1/p' "$ROOT/Sources/GenmaiBase/VersionDef.swift")
 
-if [[ ${1:-} != --skip-build ]]; then
+SKIP_BUILD=0
+RELEASE=0
+for arg in "$@"; do
+  case $arg in
+    --skip-build) SKIP_BUILD=1 ;;
+    --release) RELEASE=1 ;;
+    *) echo "unknown option $arg" >&2; exit 2 ;;
+  esac
+done
+if (( RELEASE )); then
+  export CODESIGN_IDENTITY=${CODESIGN_IDENTITY:-Developer ID Application}
+  PKG_SIGN_IDENTITY=${PKG_SIGN_IDENTITY:-Developer ID Installer}
+  for identity in "$CODESIGN_IDENTITY" "$PKG_SIGN_IDENTITY"; do
+    if ! security find-identity -v | grep -qF "$identity"; then
+      echo "error: no valid signing identity \"$identity\" in the keychain" >&2
+      exit 1
+    fi
+  done
+  if [[ -n ${ASC_API_KEY_PATH:-} ]]; then
+    NOTARY_AUTH=(--key "$ASC_API_KEY_PATH" --key-id "${ASC_API_KEY_ID:?ASC_API_KEY_ID is not set}"
+                 --issuer "${ASC_API_ISSUER_ID:?ASC_API_ISSUER_ID is not set}")
+  else
+    NOTARY_AUTH=(--keychain-profile "${NOTARY_PROFILE:-notary}")
+  fi
+fi
+
+if (( ! SKIP_BUILD )); then
   "$ROOT/Tools/make_ime_bundle.sh"
 fi
 IME_BUNDLE=$BUILD_DIR/Genmai.app
@@ -61,6 +96,17 @@ if [[ ! -d $IME_BUNDLE/Contents/Resources/Uninstall$PRODUCT_NAME.app ]]; then
   exit 1
 fi
 codesign --verify --strict --deep "$IME_BUNDLE"
+if (( RELEASE )); then
+  # A reused (--skip-build) bundle must have been signed for distribution too.
+  for code in "$IME_BUNDLE" "$IME_BUNDLE/Contents/Resources/$PRODUCT_NAME.app" \
+      "$IME_BUNDLE/Contents/Resources/Uninstall$PRODUCT_NAME.app"; do
+    info=$(codesign -dv --verbose=2 "$code" 2>&1)
+    if [[ $info != *"Authority=Developer ID Application"* || $info != *"flags="*"runtime"* || $info != *"Timestamp="* ]]; then
+      echo "error: $code is not signed with a Developer ID Application identity, the hardened runtime and a timestamp" >&2
+      exit 1
+    fi
+  done
+fi
 IME_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$IME_BUNDLE/Contents/Info.plist")
 if [[ $IME_ID != io.github.subdiox.genmai.inputmethod.Japanese ]]; then
   echo "error: unexpected bundle identifier $IME_ID in $IME_BUNDLE" >&2
@@ -71,7 +117,7 @@ echo "==> staging $WORK"
 rm -rf "$WORK" "$OUT"
 mkdir -p "$WORK/root/Library/Input Methods" "$WORK/scripts"
 ditto "$IME_BUNDLE" "$WORK/root$APP_PATH"
-# The bundles keep their ad-hoc signatures (renaming Genmai.app does not invalidate them).
+# The bundles keep their signatures (renaming Genmai.app does not invalidate them).
 codesign --verify --strict --deep "$WORK/root$APP_PATH"
 
 substitute() {
@@ -133,9 +179,27 @@ echo "==> productbuild"
 
 if [[ -n ${PKG_SIGN_IDENTITY:-} ]]; then
   echo "==> productsign ($PKG_SIGN_IDENTITY)"
-  /usr/bin/productsign --sign "$PKG_SIGN_IDENTITY" "$WORK/package.pkg" "$OUT"
+  /usr/bin/productsign --sign "$PKG_SIGN_IDENTITY" --timestamp "$WORK/package.pkg" "$OUT"
 else
   cp "$WORK/package.pkg" "$OUT"
+fi
+
+if (( RELEASE )); then
+  echo "==> notarytool submit"
+  RESULT=$WORK/notarization.json
+  xcrun notarytool submit "$OUT" $NOTARY_AUTH --wait --output-format json >| "$RESULT" || true
+  cat "$RESULT"; echo
+  SUBMISSION=$(plutil -extract id raw -o - "$RESULT" 2>/dev/null || true)
+  STATUS=$(plutil -extract status raw -o - "$RESULT" 2>/dev/null || true)
+  if [[ $STATUS != Accepted ]]; then
+    echo "error: notarization status: ${STATUS:-unknown}" >&2
+    [[ -n $SUBMISSION ]] && xcrun notarytool log "$SUBMISSION" $NOTARY_AUTH >&2 || true
+    exit 1
+  fi
+  echo "==> stapler staple"
+  xcrun stapler staple "$OUT"
+  xcrun stapler validate "$OUT"
+  spctl --assess --type install -vv "$OUT"
 fi
 
 echo "==> done: $OUT"
