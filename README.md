@@ -40,41 +40,22 @@ to use the faster decoder introduced in [1.2](https://github.com/subdiox/genmai-
 
 ## Benchmarks
 
-Genmai 1.2.0 on an Apple M4 Pro. Top-1 accuracy counts the first candidate as correct if it matches
-any accepted answer. Both datasets were used during development. These are local measurements,
-and the AJIMEE difference between the two AI engines is one item.
+Genmai 1.2.0 on an Apple M4 Pro. Top-1 accuracy is the share of readings where the first candidate
+matched an accepted answer. Both datasets were used during development.
 
-| Benchmark | Genmai, AI off | Genmai, AI on | Mitsume v1 medium FP16 |
-|---|---:|---:|---:|
-| [AJIMEE](https://github.com/azooKey/AJIMEE-Bench) JWTD_v2/v1 | 57.0% (114/200) | **96.0% (192/200)** | 95.5% (191/200) |
-| [KanaKanji HardBench](https://github.com/fangquinlan/KanaKanji-HardBench) AFH-400 v3.3 | 29.5% (118/400) | **76.25% (305/400)** | 70.0% (280/400) |
+| Benchmark | AI | Top-1 accuracy | Median | P95 | Peak memory |
+|:---|:---:|---:|---:|---:|---:|
+| [AJIMEE](https://github.com/azooKey/AJIMEE-Bench) · JWTD_v2/v1 | Off | 57.0% (114/200) | 7.64 ms | 35.86 ms | 16.6 MiB |
+| AJIMEE | On | **96.0%** (192/200) | 17.71 ms | 92.35 ms | 83.6 MiB |
+| [HardBench](https://github.com/fangquinlan/KanaKanji-HardBench) · AFH-400 v3.3 | Off | 29.5% (118/400) | 1.18 ms | 2.83 ms | 12.9 MiB |
+| HardBench | On | **76.25%** (305/400) | 13.15 ms | 25.20 ms | 37.2 MiB |
 
-### AI conversion
+**Timing differs by mode.** AI off measures the time from pressing Space to receiving candidates.
+AI on measures a full conversion after warm-up, much of which can run while you type.
+The two timings are not directly comparable.
 
-These timings measure one complete reading after warm-up. Genmai uses Core ML. Mitsume runs on the CPU
-with four threads. Genmai can do much of this work while you type.
-
-| Benchmark | Engine | Median | P95 | Peak memory |
-|---|---|---:|---:|---:|
-| AJIMEE | Genmai | 17.71 ms | 92.35 ms | 83.6 MiB |
-| AJIMEE | Mitsume | 30.30 ms | 107.66 ms | 771.4 MiB |
-| HardBench | Genmai | 13.15 ms | 25.20 ms | 37.2 MiB |
-| HardBench | Mitsume | 16.50 ms | 31.04 ms | 630.8 MiB |
-
-### Dictionary conversion with AI off
-
-The timer starts when the session receives Space, after the reading has been typed. This measures
-conversion-key latency, so it is not directly comparable to the full-reading timings above.
-
-| Benchmark | Median | P95 | Peak memory |
-|---|---:|---:|---:|
-| AJIMEE | 7.64 ms | 35.86 ms | 16.6 MiB |
-| HardBench | 1.18 ms | 2.83 ms | 12.9 MiB |
-
-Each figure is the median of three runs. P95 is the time within which 95% of conversions finished.
-Peak memory is the CLI process footprint reported by `/usr/bin/time -l`. It excludes external services
-such as Core ML and does not measure the installed keyboard’s total memory use.
-See [measurement details](DEVELOPMENT.md#conversion-benchmarks) for the commands and timing boundaries.
+Values are medians of three runs. Peak memory covers the CLI process and excludes external services
+such as Core ML. See [measurement details](DEVELOPMENT.md#conversion-benchmarks).
 
 ## Privacy and learning
 

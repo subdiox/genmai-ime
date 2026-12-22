@@ -63,12 +63,8 @@ CLI=.build/release/genmai-cli
 - `propose --timing` times conversion and dictionary reranking together, excluding startup and one warm-up
   query. It emits each top prediction and its latency. The session check waits for background results and
   confirms the same aggregate top-1 counts. Individual outputs can differ.
-- The comparison uses [Mitsume](https://github.com/sizumita/mitsume-engine/tree/9bbdb409ac4749560595121e464d598c6d1320fd)
-  with [medium FP16](https://huggingface.co/sizumita/mitsume-v1-medium/tree/cc9e682c9341b6f1987a8ce751d1466d79583987).
-  Run `mitsume-ggml-eval --resources <dir> --ajimee <items> --device cpu --threads 4 --quant f16 --pool 5`.
-  Use its second-pass `ms_warm` summary. The runtime reported SME2 BF16 for the language models.
-- Run each combination three times sequentially. Take the median per metric. Divide the peak memory
-  footprint in bytes by 1,048,576 for MiB. The CLIs have different warm-up, candidate and timing policies.
+- Run each dataset and mode three times sequentially. Take the median per metric. Divide the peak memory
+  footprint in bytes by 1,048,576 for MiB.
 
 ## Dictionary and model changes
 
