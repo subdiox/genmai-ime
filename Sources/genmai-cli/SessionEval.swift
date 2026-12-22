@@ -1,6 +1,6 @@
 // genmai-cli session-eval: AI conversion through the real IME session layer.
 //
-//   genmai-cli session-eval [--timeout-ms N] [--draft-beams N] [--candidates N] [--settle none|chunks|idle] [--limit N] [--errors]
+//   genmai-cli session-eval [--plain-only] [--timeout-ms N] [--draft-beams N] [--candidates N] [--settle none|chunks|idle] [--limit N] [--errors]
 //                           [--typing-ms N[,N...]] [--space-delay-ms N] [--out-dir DIR] [--profile-copy DIR]
 //                           [--trace] [--debug-log] [--no-reading-check] [--dictionary-weight W]
 //                           <anco-format set.json>...
@@ -234,6 +234,7 @@ func runSessionEval(_ arguments: [String]) async {
   else { fail("--draft-beams must be 1...5") }
   let candidates = option("--candidates").flatMap(Int.init) ?? AIConversionSettings.defaultCandidateCount
   let limit = option("--limit").flatMap(Int.init)
+  let plainOnly = flag("--plain-only")
   let outDir = option("--out-dir")
   let model = option("--model")
   guard let settle = SessionEvalRunner.Settle(rawValue: option("--settle") ?? "chunks") else {
@@ -252,7 +253,7 @@ func runSessionEval(_ arguments: [String]) async {
     option("--proposal-weight").flatMap(Double.init) ?? AIConversionSettings.defaultDictionaryProposalWeight
   if args.isEmpty {
     fail(
-      "usage: genmai-cli session-eval [--timeout-ms N] [--draft-beams N] [--settle none|chunks|idle] [--typing-ms N[,N]] [--space-delay-ms N] [--errors] [--out-dir D] <set.json>..."
+      "usage: genmai-cli session-eval [--plain-only] [--timeout-ms N] [--draft-beams N] [--settle none|chunks|idle] [--typing-ms N[,N]] [--space-delay-ms N] [--errors] [--out-dir D] <set.json>..."
     )
   }
 
@@ -287,42 +288,49 @@ func runSessionEval(_ arguments: [String]) async {
   guard plain.isAvailable else {
     fail("the Genmai engine is not available: \(String(describing: plain.loadError))")
   }
-  var settings = AIConversionSettings(
-    enabled: true, timeoutMilliseconds: timeout, candidateCount: candidates, draftBeams: draftBeams,
-    readingCheck: readingCheck,
-    dictionaryWeight: dictionaryWeight, dictionaryProposalWeight: proposalWeight,
-    debugLog: debugLog)
-  if let model {
-    settings.modelDirectory = model
-  } else if let e = ProcessInfo.processInfo.environment["GENMAI_MODEL_DIR"] {
-    settings.modelDirectory = e
+  var aiRun: (SessionHandlerBackend, AIConversionHook)?
+  if !plainOnly {
+    var settings = AIConversionSettings(
+      enabled: true, timeoutMilliseconds: timeout, candidateCount: candidates, draftBeams: draftBeams,
+      readingCheck: readingCheck,
+      dictionaryWeight: dictionaryWeight, dictionaryProposalWeight: proposalWeight,
+      debugLog: debugLog)
+    if let model {
+      settings.modelDirectory = model
+    } else if let e = ProcessInfo.processInfo.environment["GENMAI_MODEL_DIR"] {
+      settings.modelDirectory = e
+    }
+    let hook = AIConversionHook.makeGenmai(settings: settings)
+    let loadStart = Date()
+    await hook.genmai?.waitUntilLoaded()
+    guard hook.augmenter.status == .ready else {
+      fail("the AI model is not available: \(hook.augmenter.status) (\(settings.resolvedModelDirectory.path))")
+    }
+    print(
+      String(
+        format: "AI model %@ ready in %.2f s; timeout %d ms, %d candidates, %d draft beams, %@",
+        settings.resolvedModelDirectory.path,
+        Date().timeIntervalSince(loadStart), settings.timeoutMilliseconds, settings.candidateCount, settings.draftBeams,
+        "settle \(settle.rawValue)"))
+    let ai = SessionHandlerBackend(aiHook: hook)
+    await hook.waitForReadingCheck()
+    print(
+      "reading check \(readingCheck ? "on" : "off"), dictionary weight \(dictionaryWeight), proposals \(proposalWeight)"
+    )
+    aiRun = (ai, hook)
   }
-  let hook = AIConversionHook.makeGenmai(settings: settings)
-  let loadStart = Date()
-  await hook.genmai?.waitUntilLoaded()
-  guard hook.augmenter.status == .ready else {
-    fail("the AI model is not available: \(hook.augmenter.status) (\(settings.resolvedModelDirectory.path))")
-  }
-  print(
-    String(
-      format: "AI model %@ ready in %.2f s; timeout %d ms, %d candidates, %d draft beams, %@",
-      settings.resolvedModelDirectory.path,
-      Date().timeIntervalSince(loadStart), settings.timeoutMilliseconds, settings.candidateCount, settings.draftBeams,
-      "settle \(settle.rawValue)"))
-  let ai = SessionHandlerBackend(aiHook: hook)
-  await hook.waitForReadingCheck()
-  print(
-    "reading check \(readingCheck ? "on" : "off"), dictionary weight \(dictionaryWeight), proposals \(proposalWeight)")
 
   for path in args {
     var items = (try? loadSet(path)) ?? []
     if let limit { items = Array(items.prefix(limit)) }
     let name = URL(filePath: path).deletingPathExtension().lastPathComponent
     var runs: [(String, SessionHandlerBackend, AIConversionHook?, Int?)] = [("plain", plain, nil, nil)]
-    if typingIntervals.isEmpty {
-      runs.append(("ai", ai, hook, nil))
-    } else {
-      runs += typingIntervals.map { ("ai-typing\($0)", ai, hook, $0) }
+    if let (ai, hook) = aiRun {
+      if typingIntervals.isEmpty {
+        runs.append(("ai", ai, hook, nil))
+      } else {
+        runs += typingIntervals.map { ("ai-typing\($0)", ai, hook, $0) }
+      }
     }
     for (mode, backend, h, typing) in runs {
       let runner = SessionEvalRunner(

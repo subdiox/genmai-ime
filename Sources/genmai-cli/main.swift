@@ -17,7 +17,7 @@
 //       single-shot conversion including dictionary proposals and contextual ranking; emits JSON lines.
 //   genmai-cli compare <ours.json> <reference.json>
 //       per-item parity: identical top-1 / identical n-best (texts) / max score difference.
-//   genmai-cli session-eval [--timeout-ms N] [--settle none|chunks|idle] [--errors] [--out-dir DIR] <anco set.json>...
+//   genmai-cli session-eval [--plain-only] [--timeout-ms N] [--settle none|chunks|idle] [--errors] [--out-dir DIR] <anco set.json>...
 //       types the readings through the IME session layer (SessionHandlerBackend) with AI conversion off and on
 //       and reports top-1 accuracy and conversion-key latency (see SessionEval.swift).
 //   --model DIR (or GENMAI_MODEL_DIR) overrides the default model directory (~/Library/Application Support/Genmai/
