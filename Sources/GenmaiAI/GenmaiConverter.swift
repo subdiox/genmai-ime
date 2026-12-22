@@ -61,8 +61,10 @@ public actor GenmaiConverter {
 
   public func setDictionary(
     properNouns lookup: (@Sendable (String) -> [String])?,
-    lattice: (@Sendable (String) -> [[(end: Int, text: String)]]?)?
+    lattice: (@Sendable (String) -> [[(end: Int, text: String)]]?)?,
+    draft: (@Sendable (String) -> String?)? = nil
   ) {
+    model.dictionaryDraft = draft
     model.lattice = lattice
     model.properNouns = lookup
     model.clearPromptCache()
@@ -76,6 +78,11 @@ public actor GenmaiConverter {
     -> [GenmaiCandidate]
   {
     try Self.measured { try model.rerank(candidates, context: context, includeProposals: includeProposals) }
+  }
+
+  /// Final pass on the dictionary-ranked shortlist after a typing pause.
+  public func rankInContext(_ texts: [String], reading: String, context: String) throws -> [String] {
+    try Self.measured { try model.rankInContext(texts, reading: reading, context: context) }
   }
 
   /// Runs one conversion, so that the first conversion the user waits for is fast.
@@ -94,7 +101,11 @@ public actor GenmaiConverter {
   /// The model's scores of `texts` as outputs for `reading` (one chunk) after `context` (see `GenmaiCoreMLModel.score`);
   /// nil for a text that does not fit.
   public func score(_ texts: [String], reading: String, context: String = "") throws -> [Double?] {
-    try Self.measured { try texts.map { try model.score($0, reading: reading, context: context) } }
+    guard !texts.isEmpty else { return [] }
+    return try Self.measured {
+      let hint = model.dictionaryHint(reading)
+      return try model.scores(texts.map { model.conversionInput($0, reading: reading, context: context, hint: hint) })
+    }
   }
 
   /// Beam across one chunk (see `GenmaiCoreMLModel.extend`).
@@ -123,6 +134,9 @@ public actor GenmaiConverter {
     (model.draftTokensAccepted, model.decodeSteps)
   }
 
+  func verifiedSentence(_ reading: String, context: String, options: GenmaiOptions) throws -> [GenmaiCandidate]? {
+    try Self.measured { try model.verifiedSentence(reading, context: context, options: options) }
+  }
   /// Drops the prompt KV cache and the drafts of the model (tests).
   public func clearPromptCache() {
     Self.measured { model.clearPromptCache() }
@@ -197,6 +211,9 @@ public actor GenmaiIncrementalConverter {
   /// options of the last group's search (e.g. draft-and-verify for a speculative conversion while typing; the
   /// final groups always use `options`).
   public func convert(_ reading: String, lastGroup: GenmaiOptions? = nil) async throws -> [GenmaiCandidate] {
+    if lastGroup == nil, let fast = try await converter.verifiedSentence(reading, context: context, options: options) {
+      return fast
+    }
     while true {
       try await update(reading)
       let all = GenmaiSearch.split(reading, chunk: options.chunk)

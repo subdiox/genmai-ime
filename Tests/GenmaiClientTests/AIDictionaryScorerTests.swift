@@ -36,6 +36,22 @@ struct AIDictionaryScorerTests {
     scorer = try #require(sharedScorer)
   }
 
+  @Test func preferWholeHeadwordsOverFragments() {
+    #expect(scorer.preferredSpelling(reading: "いっせきにちょう", over: "一席二丁", context: "") == "一石二鳥")
+    #expect(scorer.preferredSpelling(reading: "いっせきにちょう", over: "一石二鳥", context: "") == nil)
+    #expect(scorer.preferredSpelling(reading: "きしゃ", over: "記者", context: "新聞の") == nil)
+    #expect(scorer.preferredSpelling(reading: "びーびーしーの", over: "ビービーシーの", context: "") == "BBCの")
+    #expect(scorer.preferredSpelling(reading: "ばすけっとぼーる", over: "バスケットボール", context: "") == nil)
+  }
+
+  @Test func voicedCompoundSuffix() {
+    let r = "れんしゅうじあい"
+    let lattice = scorer.lattice(r)
+    #expect(lattice[5].filter { $0.end == r.count && $0.text == "試合" }.count == 1)
+    #expect(lattice[5].contains { $0.text == "慈愛" })
+    #expect(scorer.lattice("").isEmpty)
+  }
+
   @Test func costs() throws {
     // a word of the dictionary is cheaper than an invented spelling of the same reading
     let known = try #require(scorer.cost("日下部町", reading: "くさかべちょう"))

@@ -7,6 +7,8 @@
 // - "decode": `tok` (B, 1) at position `pos` (1,), written to output slots t * B + r (selected by `wsel` (S*B, B)
 //   one-hot and `keep` (S*B, 1); a blend, because a dynamic slice update of a state runs on the CPU and splits the
 //   Neural Engine graph); `pmask` (1, P) and `smask` (B, S*B) additive.
+// - Optional "tree": a short sequence of independent paths with shared prefixes.
+//   This function shares the weights but has no mutable KV state.
 // Beam reordering does not copy the cache: each row attends to its ancestors' output slots through `smask`. The
 // state keeps the last prompt, so a prompt that shares a token prefix with it only prefills the new tail.
 //
@@ -36,6 +38,9 @@ public struct GenmaiCoreMLConfig: Sendable, Codable {
   public var prefillChunk: Int
   /// Packages the layers are split into (nil: 1, `genmai.mlpackage`).
   public var chunks: Int?
+  /// Optional stateless function for short prompt trees.
+  public var treeWidth: Int?
+  public var sentenceWidths: [Int]?
 
   enum CodingKeys: String, CodingKey {
     case format
@@ -43,6 +48,8 @@ public struct GenmaiCoreMLConfig: Sendable, Codable {
     case outputSteps = "output_steps"
     case rows
     case prefillChunk = "prefill_chunk"
+    case sentenceWidths = "sentence_widths"
+    case treeWidth = "tree_width"
     case chunks
   }
 
@@ -88,6 +95,15 @@ public final class GenmaiCoreMLModel {
   private let prefillModels: [MLModel]
   private let decodeModels: [MLModel]
   private let states: [MLState]
+  var dictionaryDraft: (@Sendable (String) -> String?)?
+  var hasSentenceModels: Bool { !sentenceModels.isEmpty }
+  private let sentenceModels: [(width: Int, model: MLModel)]
+  private func treeModel(for count: Int) -> (width: Int, model: MLModel)? {
+    if let fast, count <= fastWidth { return (fastWidth, fast) }
+    return sentenceModels.first { count <= $0.width }
+  }
+  private let fast: MLModel?
+  private var fastWidth: Int { fast == nil ? 0 : config.treeWidth ?? 0 }
   private let eos: Int32
   private let vocabSize: Int
   /// The tokens whose KV is in the prompt slots [0, cached.count).
@@ -115,6 +131,8 @@ public final class GenmaiCoreMLModel {
     }
     var prefill: [MLModel] = []
     var decode: [MLModel] = []
+    var fast: MLModel?
+    var sentences = [(Int, MLModel)]()
     for name in config.packageNames {
       var modelURL = directory.appending(path: "\(name).mlmodelc")
       if !FileManager.default.fileExists(atPath: modelURL.path) {
@@ -130,18 +148,35 @@ public final class GenmaiCoreMLModel {
       }
       prefill.append(try function("prefill"))
       decode.append(try function("decode"))
+      if let width = config.treeWidth, width > 0, width <= config.promptSlots, config.packageNames.count == 1 {
+        if let tree = try? function("tree"),
+          tree.modelDescription.inputDescriptionsByName["ids"]?.multiArrayConstraint?.shape.map(\.intValue) == [
+            1, width,
+          ]
+        {
+          fast = tree
+          for n in Set(config.sentenceWidths ?? []).sorted() where n > width && n <= config.promptSlots {
+            if let m = try? function("tree\(n)"),
+              m.modelDescription.inputDescriptionsByName["ids"]?.multiArrayConstraint?.shape.map(\.intValue) == [1, n]
+            {
+              sentences.append((n, m))
+            }
+          }
+        }
+      }
     }
     let tokenizer = try GenmaiTokenizer(url: directory.appending(path: "tokenizer.json"))
     let modelConfig = try JSONDecoder().decode(
       GenmaiConfig.self, from: Data(contentsOf: directory.appending(path: "config.json")))
     return try GenmaiCoreMLModel(
-      config: config, tokenizer: tokenizer, modelConfig: modelConfig, prefill: prefill, decode: decode,
+      config: config, tokenizer: tokenizer, modelConfig: modelConfig, prefill: prefill, decode: decode, fast: fast,
+      sentences: sentences,
       loadSeconds: Date().timeIntervalSince(start))
   }
 
   private init(
     config: GenmaiCoreMLConfig, tokenizer: GenmaiTokenizer, modelConfig: GenmaiConfig, prefill: [MLModel],
-    decode: [MLModel],
+    decode: [MLModel], fast: MLModel?, sentences: [(Int, MLModel)],
     loadSeconds: Double
   ) throws {
     self.config = config
@@ -150,6 +185,8 @@ public final class GenmaiCoreMLModel {
     self.vocabSize = modelConfig.vocabSize
     self.prefillModels = prefill
     self.decodeModels = decode
+    self.fast = fast
+    self.sentenceModels = sentences
     self.states = decode.map { $0.makeState() }
     self.eos = tokenizer.eosTokenID
     self.loadSeconds = loadSeconds
@@ -204,10 +241,15 @@ public final class GenmaiCoreMLModel {
     }
   }
 
-  private static func logProbs(_ out: any MLFeatureProvider) throws -> [Float] {
+  private static func logitsArray(_ out: any MLFeatureProvider) throws -> MLMultiArray {
     guard let a = out.featureValue(for: "logp")?.multiArrayValue, a.dataType == .float32 else {
       throw GenmaiError.badModel("no float32 logp output")
     }
+    return a
+  }
+
+  private static func logProbs(_ out: any MLFeatureProvider) throws -> [Float] {
+    let a = try logitsArray(out)
     var res = [Float](repeating: 0, count: a.count)
     a.withUnsafeBytes { src in res.withUnsafeMutableBytes { $0.copyMemory(from: src) } }
     return res
@@ -277,6 +319,344 @@ public final class GenmaiCoreMLModel {
     // rows after the prompt's last token and each continuation token but the last
     let rows = try prefill(p + continuation, outputsFrom: p.count - 1)
     return zip(rows, continuation).map { $0[Int($1)] }
+  }
+
+  /// Recompute a small tree in one stateless pass. Nodes are ordered
+  /// parent-first. Negative parent indices begin independent sequences.
+  private func predictTree(_ model: MLModel, ids: [Int32], parents: [Int], width: Int? = nil) throws
+    -> any MLFeatureProvider
+  {
+    let n = width ?? fastWidth
+    let tokens = try Self.array([1, n], .int32)
+    let pos = try Self.array([1, n], .int32)
+    let mask = try Self.array([n, n], .float16)
+    var positions = [Int32](repeating: 0, count: n)
+    var attention = [Float16](repeating: Self.masked, count: n * n)
+    for i in 0..<n {
+      attention[i * n + i] = 0
+      guard i < parents.count else { continue }
+      var j = parents[i]
+      while j >= 0 {
+        attention[i * n + j] = 0
+        positions[i] += 1
+        j = parents[j]
+      }
+    }
+    Self.write(ids + Array(repeating: 0, count: n - ids.count), to: tokens)
+    Self.write(positions, to: pos)
+    Self.write(attention, to: mask)
+    return try model.prediction(
+      from: MLDictionaryFeatureProvider(dictionary: ["ids": tokens, "pos": pos, "mask": mask]))
+  }
+
+  /// Split a wide frontier across predictions as needed. A single path
+  /// always fits because tree search is selected using the maximum length.
+  private func treeLogits(_ model: MLModel, prompt: [Int32], paths: [[Int32]], live: [Int]) throws -> [Float] {
+    var logits = [Float](repeating: -.infinity, count: paths.count * vocabSize)
+    let limit = sentenceModels.first?.width ?? fastWidth
+    var pending = live[...]
+    while !pending.isEmpty {
+      try Task.checkCancellation()
+      var ids = prompt
+      var parents = prompt.indices.map { $0 - 1 }
+      var slots = [[Int32]: Int]()
+      var leaves = [(Int, Int)]()
+      while let i = pending.first {
+        let path = paths[i]
+        var prefix = path[...]
+        while !prefix.isEmpty && slots[Array(prefix)] == nil { prefix = prefix.dropLast() }
+        guard ids.count + path.count - prefix.count <= limit else { break }
+        var parent = slots[Array(prefix)] ?? prompt.count - 1
+        for k in prefix.count..<path.count {
+          parents.append(parent)
+          parent = ids.count
+          slots[Array(path[...k])] = parent
+          ids.append(path[k])
+        }
+        leaves.append((i, parent))
+        pending = pending.dropFirst()
+      }
+      guard !leaves.isEmpty else { throw GenmaiError.badModel("tree path too long") }
+      let chosen = treeModel(for: ids.count)
+      let out = try predictTree(chosen?.model ?? model, ids: ids, parents: parents, width: chosen?.width)
+      let a = try Self.logitsArray(out)
+      a.withUnsafeBytes { bytes in
+        let lp = bytes.bindMemory(to: Float.self)
+        for (i, row) in leaves {
+          logits.replaceSubrange(
+            (i * vocabSize)..<((i + 1) * vocabSize), with: lp[(row * vocabSize)..<((row + 1) * vocabSize)])
+        }
+      }
+    }
+    return logits
+  }
+
+  /// Verify the dictionary's draft in parallel. A token is final only
+  /// when every earlier token matches the input to the causal model.
+  /// After the first difference, the rest are guesses for the next pass.
+  func verifiedSentence(_ reading: String, context: String, options: GenmaiOptions) throws -> [GenmaiCandidate]? {
+    guard !sentenceModels.isEmpty, !options.draft, options.minRatio == 0,
+      options.beams == config.rows, reading.count > 8,
+      let seed = dictionaryDraft?(reading), !seed.isEmpty
+    else { return nil }
+    let hint = dictionaryHint(reading)
+    let prompt = GenmaiPrompt.ids(tokenizer, reading: reading, context: context, hint: hint)
+    var draft = tokenizer.encode(seed)
+    guard let largest = sentenceModels.last?.width, prompt.count + draft.count <= largest,
+      let graph = lattice?(reading)
+    else { return nil }
+    let long = reading.count > options.chunk
+    let medium = reading.count > options.chunk / 2
+    let constraint = GenmaiConstraint(graph)
+    var state: GenmaiConstraint.State = [0]
+    var fixed = 0
+    var score: Float = 0
+    var margin: Float = .infinity
+    var changes = [(gap: Float, slot: Int, id: Int32)]()
+    let start = Date()
+    defer { decodeSeconds += Date().timeIntervalSince(start) }
+    for _ in 0..<(long ? 24 : medium ? 10 : 4) {
+      try Task.checkCancellation()
+      let ids = prompt + draft
+      guard let tree = treeModel(for: ids.count) else { return nil }
+      let output = try predictTree(tree.model, ids: ids, parents: ids.indices.map { $0 - 1 }, width: tree.width)
+      decodeSteps += 1
+      let array = try Self.logitsArray(output)
+      var next = Array(draft.prefix(fixed))
+      var done = false
+      var original: [GenmaiConstraint.State] = []
+      if medium {
+        var cursor = state
+        for id in draft.dropFirst(fixed) {
+          guard let step = constraint.transitions(from: cursor, vocabulary: vocabulary, eos: Int(eos))[Int(id)] else {
+            break
+          }
+          original.append(step)
+          cursor = step
+        }
+      }
+      let base = fixed
+      array.withUnsafeBytes { bytes in
+        let lp = bytes.bindMemory(to: Float.self)
+        var local = state
+        for j in fixed...draft.count {
+          let offset = (prompt.count - 1 + j) * vocabSize
+          let choices = constraint.transitions(from: local, vocabulary: vocabulary, eos: Int(eos))
+          guard
+            let id = choices.keys.max(by: {
+              let a = lp[offset + $0]
+              let b = lp[offset + $1]
+              return a == b ? $0 > $1 : a < b
+            }), let successor = choices[id]
+          else { break }
+          let token = Int32(id)
+          if j == fixed && (token == eos || (j < draft.count && draft[j] == token)) {
+            let best = lp[offset + id]
+            score += best
+            for (other, reach) in choices where other != id {
+              let gap = best - lp[offset + other]
+              margin = min(margin, gap)
+              // An alternative ending at the same boundary can share the
+              // entire remaining suffix without invalidating the reading.
+              if token != eos && other != Int(eos) && successor.isSubset(of: reach) && gap < 12 {
+                changes.append((gap, j, Int32(other)))
+              }
+            }
+            if token == eos {
+              done = true
+              break
+            }
+            fixed += 1
+            state = successor
+          }
+          if token == eos { break }
+          local = successor
+          next.append(token)
+          // A replacement may take a different number of BPE tokens to
+          // consume the same kana. Reuse the suffix at the matching boundary
+          // instead of applying predictions at misaligned positions.
+          if j >= fixed && j - base < original.count && local.isDisjoint(with: original[j - base]),
+            let end = local.filter({ $0 <= constraint.end }).max(),
+            let match = original.firstIndex(where: { $0.contains(end) }), match != j - base
+          {
+            next.append(contentsOf: draft.dropFirst(base + match + 1))
+            break
+          }
+        }
+      }
+      guard score.isFinite, score >= (medium ? -Float(reading.count) / 14 : -1),
+        margin >= (long ? 0.05 : medium ? 0.15 : 1)
+      else { return nil }
+      draft = next
+      if !done { continue }
+      let text = tokenizer.decode(draft)
+      guard !text.isEmpty, !text.contains("\n"), !text.contains("\u{fffd}") else { return nil }
+      // Let the full beam resolve numeric expressions and competing names.
+      if text != seed && !hint.isEmpty {
+        if !medium
+          || (text.count == seed.count && zip(text, seed).filter({ $0 != $1 }).count == 1
+            && !text.hasSuffix(String(seed.suffix(4))))
+        {
+          return nil
+        }
+      }
+      if text != seed && !long && text.contains(where: { $0.wholeNumberValue != nil && $0.isASCII }) { return nil }
+      if !medium && margin < 2 && text.contains(where: \.isNumber) { return nil }
+      var candidates = [GenmaiCandidate(text: text, score: Double(score))]
+      var seen = Set([text])
+      var alternatives = [String]()
+      if medium && seed != text && abs(seed.count - text.count) <= 1 {
+        var reachable: GenmaiConstraint.State = [0]
+        for id in tokenizer.encode(seed) {
+          guard let next = constraint.transitions(from: reachable, vocabulary: vocabulary, eos: Int(eos))[Int(id)]
+          else {
+            reachable = []
+            break
+          }
+          reachable = next
+        }
+        if reachable.contains(constraint.end) {
+          alternatives.append(seed)
+          seen.insert(seed)
+        }
+      }
+      for change in changes.sorted(by: { ($0.gap, $0.slot, $0.id) < ($1.gap, $1.slot, $1.id) }) {
+        var variant = draft
+        variant[change.slot] = change.id
+        let spelling = tokenizer.decode(variant)
+        if !spelling.contains("\u{fffd}"), !spelling.isEmpty, seen.insert(spelling).inserted {
+          alternatives.append(spelling)
+        }
+        if alternatives.count == min(long ? 2 : 4, options.beams - 1) { break }
+      }
+      let values = try scores(alternatives.map { conversionInput($0, reading: reading, context: context, hint: hint) })
+      for (word, value) in zip(alternatives, values) {
+        if let value, value.isFinite { candidates.append(GenmaiCandidate(text: word, score: value)) }
+      }
+      return GenmaiSearch.best(candidates, options.beams)
+    }
+    return nil
+  }
+
+  struct ScoringInput {
+    let prompt: [Int32]
+    let output: [Int32]
+  }
+
+  /// Pack independent teacher-forced paths into the prefill slots. Each token
+  /// sees only itself and its ancestors, with the position it had on its path.
+  /// The final target only consumes a logit and never needs a slot of its own.
+  func scores(_ inputs: [ScoringInput]) throws -> [Double?] {
+    struct Edge: Hashable {
+      let parent: Int
+      let token: Int32
+    }
+    let capacity = config.promptSlots
+    let width = config.prefillChunk
+    var nodes = [Edge]()
+    var index = [Edge: Int]()
+    var depths = [Int32]()
+    var targets = [[(Int, Int)]]()
+    var result = [Double?](repeating: nil, count: inputs.count)
+
+    func flush() throws {
+      guard !nodes.isEmpty else { return }
+      let started = Date()
+      defer { prefillSeconds += Date().timeIntervalSince(started) }
+      defer {
+        nodes.removeAll(keepingCapacity: true)
+        depths.removeAll(keepingCapacity: true)
+        targets.removeAll(keepingCapacity: true)
+        index.removeAll(keepingCapacity: true)
+      }
+      func collect(_ out: any MLFeatureProvider, slots: Range<Int>, start: Int) throws {
+        let a = try Self.logitsArray(out)
+        a.withUnsafeBytes { bytes in
+          let lp = bytes.bindMemory(to: Float.self)
+          for slot in slots {
+            for (i, token) in targets[slot] {
+              result[i] = (result[i] ?? 0) + Double(lp[(slot - start) * vocabSize + token])
+            }
+          }
+        }
+      }
+      promptTokensPrefilled += nodes.count
+      if let tree = treeModel(for: nodes.count) {
+        try Task.checkCancellation()
+        let out = try predictTree(tree.model, ids: nodes.map(\.token), parents: nodes.map(\.parent), width: tree.width)
+        try collect(out, slots: nodes.indices, start: 0)
+        return
+      }
+      cached = []  // Packed slots no longer represent a single prompt.
+      for base in stride(from: 0, to: nodes.count, by: width) {
+        try Task.checkCancellation()
+        let start = min(base, capacity - width)
+        var ids = [Int32](repeating: 0, count: width)
+        var positions = ids
+        var mask = [Float16](repeating: Self.masked, count: width * capacity)
+        for row in 0..<width {
+          let slot = start + row
+          guard slot < nodes.count else {
+            mask[row * capacity + slot] = 0
+            continue
+          }
+          ids[row] = nodes[slot].token
+          positions[row] = depths[slot]
+          var ancestor = slot
+          while ancestor >= 0 {
+            mask[row * capacity + ancestor] = 0
+            ancestor = nodes[ancestor].parent
+          }
+        }
+        Self.write(ids, to: prefillIDs)
+        Self.write(positions, to: prefillPos)
+        Self.write([Int32(start)], to: prefillStart)
+        Self.write(mask, to: prefillMask)
+        let out = try run(prefillModels, prefillInput) {
+          ["hidden": $0, "start": self.prefillStart, "mask": self.prefillMask]
+        }
+        try collect(out, slots: base..<min(nodes.count, start + width), start: start)
+      }
+    }
+
+    // Split small paths into stateless batches. Keep large paths together
+    // on the stateful model so their long shared prefix is evaluated once.
+    let largest = sentenceModels.last?.width ?? fastWidth
+    let limit = inputs.allSatisfy({ $0.prompt.count + $0.output.count <= largest }) ? largest : capacity
+    for (i, input) in inputs.enumerated() {
+      let room = capacity - input.output.count
+      guard !input.prompt.isEmpty, !input.output.isEmpty, room >= 2 else { continue }
+      let prompt = input.prompt.count > room ? [input.prompt[0]] + input.prompt.suffix(room - 1) : input.prompt
+      let path = prompt + input.output.dropLast()
+      if nodes.count + path.count > limit {
+        var parent = -1
+        for (offset, token) in path.enumerated() {
+          guard let next = index[Edge(parent: parent, token: token)] else {
+            if nodes.count + path.count - offset > limit { try flush() }
+            break
+          }
+          parent = next
+        }
+      }
+      var parent = -1
+      for (depth, token) in path.enumerated() {
+        let edge = Edge(parent: parent, token: token)
+        if let slot = index[edge] {
+          parent = slot
+        } else {
+          parent = nodes.count
+          index[edge] = parent
+          nodes.append(edge)
+          depths.append(Int32(depth))
+          targets.append([])
+        }
+        if depth >= prompt.count - 1 {
+          targets[parent].append((i, Int(input.output[depth - prompt.count + 1])))
+        }
+      }
+    }
+    try flush()
+    return result
   }
 
   /// One decode step of all rows; returns (B * V) log-probs.
@@ -441,8 +821,15 @@ public final class GenmaiCoreMLModel {
     let steps = config.outputSteps
     let start = accepted.count
     let ids = prompt + accepted
+    let limit = sentenceModels.first?.width ?? fastWidth
+    let tree = prompt.count + maxNew <= limit && maxNew <= limit / 2 && firstLogProbs == nil ? fast : nil
     var lp: [Float]
-    if let firstLogProbs {
+    if let tree {
+      let started = Date()
+      lp = try treeLogits(tree, prompt: ids, paths: [[]], live: [0])
+      prefillSeconds += Date().timeIntervalSince(started)
+      promptTokensPrefilled += ids.count
+    } else if let firstLogProbs {
       _ = try prefill(ids)
       lp = firstLogProbs
     } else {
@@ -481,13 +868,21 @@ public final class GenmaiCoreMLModel {
       try Task.checkCancellation()
       let step = i - start
       guard step < steps else { break }  // output slots exhausted
+      let out: [Float]
       let base = step * rows
-      var smask = [Float16](repeating: Self.masked, count: rows * steps * rows)
-      for r in 0..<rows {
-        for k in history[r] { smask[r * steps * rows + k] = 0 }
-        smask[r * steps * rows + base + r] = 0
+      if let tree {
+        let started = Date()
+        out = try treeLogits(tree, prompt: prompt, paths: seqs, live: live)
+        decodeSteps += 1
+        decodeSeconds += Date().timeIntervalSince(started)
+      } else {
+        var smask = [Float16](repeating: Self.masked, count: rows * steps * rows)
+        for r in 0..<rows {
+          for k in history[r] { smask[r * steps * rows + k] = 0 }
+          smask[r * steps * rows + base + r] = 0
+        }
+        out = try decode(toks, position: prompt.count + i, step: step, smask: smask)
       }
-      let out = try decode(toks, position: prompt.count + i, step: step, smask: smask)
       let banEOS = i + 2 < minLen
       var best: [(score: Float, index: Int)] = []
       var transitions = [[Int: GenmaiConstraint.State]](repeating: [:], count: rows)

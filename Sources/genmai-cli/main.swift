@@ -13,6 +13,8 @@
 //       prefix after every character (the IME's speculation; "background" = those conversions).
 //       --no-kv-reuse disables the prompt KV cache (GenmaiOptions.reusePromptKV); --draft [--draft-margin M] enables
 //       draft-and-verify decoding (GenmaiOptions.draft).
+//   genmai-cli propose --timing [--model DIR] [--data FILE] set.json ...
+//       single-shot conversion including dictionary proposals and contextual ranking; emits JSON lines.
 //   genmai-cli compare <ours.json> <reference.json>
 //       per-item parity: identical top-1 / identical n-best (texts) / max score difference.
 //   genmai-cli session-eval [--timeout-ms N] [--settle none|chunks|idle] [--errors] [--out-dir DIR] <anco set.json>...
@@ -369,6 +371,7 @@ case "propose":
   // and how many answers are among the candidates and proposals at all.
   let dataPath = option("--data") ?? OssDataManager.defaultDataPath
   let weight = option("--weight").flatMap(Double.init) ?? AIConversionSettings.defaultDictionaryWeight
+  let timing = flag("--timing")
   let proposalWeights = (option("--proposal-weights") ?? "1").split(separator: ",").compactMap { Double($0) }
   let scorer: AIDictionaryScorer
   do { scorer = try AIDictionaryScorer(dataManager: try OssDataManager.create(path: dataPath)) } catch {
@@ -378,12 +381,16 @@ case "propose":
   if weight > 0 {
     await c.setDictionary(
       properNouns: { scorer.bestPath($0)?.properNouns.map(\.surface) ?? [] },
-      lattice: { scorer.lattice($0) })
+      lattice: { scorer.lattice($0) }, draft: { scorer.bestPath($0)?.text })
   }
   let options = GenmaiOptions(beams: await c.beamWidth)
   let chunk = options.chunk
   func advice(_ proposalWeight: Double?) -> AIDictionaryAdvice {
     AIDictionaryAdvice(
+      preferredSpelling: { reading, top, context in
+        guard weight > 0, proposalWeight != nil else { return nil }
+        return scorer.preferredSpelling(reading: reading, over: top, context: context)
+      },
       propose: { reading, texts in proposalWeight == nil ? [] : scorer.propose(reading: reading, texts: texts) },
       rerank: { texts, scores, reading, proposals in
         scorer.rerank(
@@ -395,6 +402,31 @@ case "propose":
       var hits = [Int](repeating: 0, count: proposalWeights.count + 1)
       var inPool = 0  // the answer among the candidates and proposals (the best any reranking can do)
       let items = try loadSet(arg)
+      if timing {
+        guard let first = items.first else { fail("empty evaluation set") }
+        let policy = advice(proposalWeights.first ?? 1)
+        var times = [Double]()
+        var correct = 0
+        for (i, x) in ([first] + items).enumerated() {
+          let start = DispatchTime.now().uptimeNanoseconds
+          let candidates = try await c.convert(x.query, context: x.context, options: options)
+          let ranked = try await GenmaiAugmenter.advise(
+            candidates, reading: x.query, context: x.context, chunk: chunk, advice: policy, converter: c)
+          let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+          guard i > 0 else { continue }  // Exclude the warm-up query.
+          times.append(ms)
+          let top = ranked.first ?? ""
+          if x.answers.contains(top) { correct += 1 }
+          let row: [String: Any] = ["index": i - 1, "text": top, "ms": ms]
+          print(String(decoding: try JSONSerialization.data(withJSONObject: row), as: UTF8.self))
+        }
+        print(
+          String(
+            format: "%@: %d/%d  median %.3f ms  p95 %.3f ms  mean %.3f ms",
+            URL(filePath: arg).lastPathComponent, correct, items.count, median(times), percentile(times, 0.95),
+            times.reduce(0, +) / Double(times.count)))
+        continue
+      }
       for x in items {
         let candidates = try await c.convert(x.query, context: x.context, options: options)
         if (candidates.map(\.text) + scorer.propose(reading: x.query, texts: candidates.map(\.text))).contains(

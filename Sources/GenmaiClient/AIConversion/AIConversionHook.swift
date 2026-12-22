@@ -220,6 +220,14 @@ public final class AIConversionHook: Sendable {
                 guard let weight = self?.settings.dictionaryWeight, weight > 0 else { return [] }
                 return scorer.bestPath(reading)?.properNouns.map(\.surface) ?? []
               },
+              draft: { [weak self] reading in
+                guard let weight = self?.settings.dictionaryWeight, weight > 0 else { return nil }
+                return scorer.bestPath(reading)?.text
+              },
+              preferredSpelling: { [weak self] reading, top, context in
+                guard let weight = self?.settings.dictionaryWeight, weight > 0 else { return nil }
+                return scorer.preferredSpelling(reading: reading, over: top, context: context)
+              },
               propose: { [weak self] reading, texts in
                 guard let weight = self?.settings.dictionaryWeight, weight > 0 else { return [] }
                 return scorer.propose(reading: reading, texts: texts)

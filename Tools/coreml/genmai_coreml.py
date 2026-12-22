@@ -1,7 +1,7 @@
 # Converts a genmai model (HF GPT-2 checkpoint: config.json, model.safetensors fp32, tokenizer.json) into the Core ML
 # model GenmaiCoreMLModel runs on the Neural Engine (see CLAUDE.md "Core ML decoder").
 #
-#   python genmai_coreml.py <HF model dir> <out dir> [--P 256] [--S 64] [--B 5] [--C 32] [--chunks N]
+#   python genmai_coreml.py <HF model dir> <out dir> [--P 256] [--S 64] [--B 5] [--C 32] [--chunks N] [--tree-width 64] [--sentence-widths 128 192]
 #       [--residual-scale R] [--score-scale C]
 #
 # writes <out dir>/genmai.mlpackage (or genmai_0.mlpackage, ... with --chunks), genmai_coreml.json, config.json,
@@ -170,6 +170,18 @@ def state_slots(P, S, B):
     return [("pk", P), ("pv", P), ("sk", S * B), ("sv", S * B)]
 
 
+class Tree(Stateful):
+    """Stateless small trees. Position and ancestor mask are supplied by the decoder."""
+
+    def forward(self, ids, pos, mask):
+        h = self.embed(ids, pos)
+        for b in self.blocks:
+            q, k, v = b.split(b.ln1(h))
+            h = h + b.merge(b.attend(b.scores(q, k) + mask, v))
+            h = h + b.mlp(h)
+        return self.head(h[0])
+
+
 class Prefill(Stateful):
     """ids / pos (1, C) (first chunk; later chunks: the previous chunk's hidden (1, C, E)) at prompt slots
     start ..< start + C (padding after the prompt is harmless: causal, and overwritten later); mask (C, P) additive
@@ -245,7 +257,15 @@ def main():
     ap.add_argument("--chunks", type=int, default=1, help="functions the layers are split into")
     ap.add_argument("--residual-scale", type=float, default=1.0, help="residual stream scale (fp16 range)")
     ap.add_argument("--score-scale", type=float, default=1.0, help="attention logit divisor (fp16 range)")
+    ap.add_argument("--tree-width", type=int, default=0, help="stateless short-input slots (64 recommended)")
+    ap.add_argument("--sentence-widths", type=int, nargs="+", default=[],
+                    help="larger stateless functions for parallel sentence verification")
     a = ap.parse_args()
+    if a.sentence_widths and (not a.tree_width or any(not a.tree_width < n <= a.P for n in a.sentence_widths)):
+        ap.error("sentence widths must exceed --tree-width and fit in P")
+    a.sentence_widths = sorted(set(a.sentence_widths))
+    if a.tree_width and (a.chunks != 1 or not 1 <= a.tree_width <= a.P):
+        ap.error("--tree-width requires a single package and must be between 1 and P")
     P, S, B, C, N = a.P, a.S, a.B, a.C, a.chunks
     out = a.out_dir
     os.makedirs(out, exist_ok=True)
@@ -265,7 +285,8 @@ def main():
         traced = torch.jit.trace(module.eval(), example)
         dtype = np.float32 if output == "logp" else f16
         m = ct.convert(
-            traced, inputs=inputs, outputs=[ct.TensorType(output, dtype=dtype)], states=states(*module_range(module)),
+            traced, inputs=inputs, outputs=[ct.TensorType(output, dtype=dtype)],
+            states=[] if isinstance(module, Tree) else states(*module_range(module)),
             minimum_deployment_target=ct.target.iOS18, compute_precision=ct.precision.FLOAT16)
         path = f"{out}/{name}.mlpackage"
         shutil.rmtree(path, ignore_errors=True)
@@ -306,14 +327,30 @@ def main():
             desc = ct.utils.MultiFunctionDescriptor()
             desc.add_function(p, src_function_name="main", target_function_name="prefill")
             desc.add_function(d, src_function_name="main", target_function_name="decode")
+            trees = []
+            for n in ([a.tree_width] if a.tree_width else []) + a.sentence_widths:
+                name = "tree" if n == a.tree_width else f"tree{n}"
+                ids = torch.zeros(1, n, dtype=i32)
+                tree = convert(Tree(w, P, S, B, lo, hi), (ids, ids.clone(), torch.zeros(n, n)), [
+                    ct.TensorType("ids", shape=(1, n), dtype=np.int32),
+                    ct.TensorType("pos", shape=(1, n), dtype=np.int32),
+                    ct.TensorType("mask", shape=(n, n), dtype=f16)], "logp", name + "_part")
+                desc.add_function(tree, src_function_name="main", target_function_name=name)
+                trees.append(tree)
             desc.default_function_name = "decode"
             package = f"{out}/genmai{suffix}.mlpackage"
             shutil.rmtree(package, ignore_errors=True)
             ct.utils.save_multifunction(desc, package)
             shutil.rmtree(p)
             shutil.rmtree(d)
+            for tree in trees:
+                shutil.rmtree(tree)
             packages.append(package)
     meta = {"format": FORMAT, "prompt_slots": P, "output_steps": S, "rows": B, "prefill_chunk": C}
+    if a.tree_width:
+        meta["tree_width"] = a.tree_width
+    if a.sentence_widths:
+        meta["sentence_widths"] = a.sentence_widths
     if N > 1:
         meta["chunks"] = N
     if a.residual_scale != 1 or a.score_scale != 1:

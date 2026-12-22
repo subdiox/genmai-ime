@@ -233,8 +233,17 @@ struct GenmaiConverterTests {
     }
     #expect(differentTop.count <= 1, "\(differentTop)")
     #expect(maxDiff < 0.5)
-    let (_, reused) = await c.promptTokenStats
-    #expect(reused > 0)
+    // Short prompts can stay entirely in the stateless tree. Force a prompt
+    // beyond its width and compare the stateful path with and without reuse.
+    let longContext = String(repeating: "昨日の日記を読み返しています。", count: 30)
+    await c.clearPromptCache()
+    _ = try await c.convert("きょう", context: longContext, options: fast)
+    let (_, before) = await c.promptTokenStats
+    let warm = try await c.convert("きょうは", context: longContext, options: fast)
+    let (_, after) = await c.promptTokenStats
+    #expect(after > before)
+    let cold = try await c.convert("きょうは", context: longContext, options: plain)
+    #expect(warm.first?.text == cold.first?.text)
   }
 
   /// Draft-and-verify while typing (every prefix converted in turn, the previous best output as the draft):

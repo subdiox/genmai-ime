@@ -157,6 +157,15 @@ mobile), 79/79 session scenario files, the 680-case evaluation set, and byte-ide
 `genmai-cli session-eval [--typing-ms N] [--timeout-ms N] [--draft-beams N] [--errors] <set.json>` types readings through the session layer with and
 without AI conversion and reports accuracy and latency (see `CLAUDE.md`).
 
+For single-query timing, run `genmai-cli propose --timing --model <model-dir> --data Data/genmai_optimized.data <set.json>`.
+The timer includes conversion and dictionary reranking. Model loading and one warm-up query are excluded.
+The CLI emits each top prediction with its latency, then reports exact matches and latency statistics.
+
+To build the optional accelerated Core ML functions, pass `--B 10 --tree-width 64 --sentence-widths 128 192`
+to `Tools/coreml/genmai_coreml.py`. The decoder checks the dictionary’s best path against the model and the
+current reading lattice. It can return fewer AI alternatives and keep only the two leading contexts between
+chunks. Older packages without these functions continue to use the existing decoder.
+
 ## License and acknowledgments
 
 - genmai-ime is released under the BSD 3-Clause License (`LICENSE`). The conversion engine, data generators and
@@ -167,7 +176,8 @@ without AI conversion and reports accuracy and latency (see `CLAUDE.md`).
   ([genmai-dictionary](https://huggingface.co/datasets/subdiox/genmai-dictionary), `genmai_optimized.data`) adds
   proper nouns from Japan Post's zip code data (place names) and
   [SudachiDict](https://github.com/WorksApplications/SudachiDict) (Works Applications, Apache 2.0; it includes UniDic
-  and part of NEologd); its notice is in the bundled credits. Build scripts download these at pinned versions.
+  and part of NEologd); its notice is in the bundled credits. The AI dictionary scorer also uses attested voiced
+  noun readings from SudachiDict. Run `python3 Tools/generate_rendaku.py` after updating the pinned small lexicon.
 - The AI models are distributed separately under CC BY-SA 4.0:
   [genmai-310M](https://huggingface.co/subdiox/genmai-310M) is fine-tuned from
   [zenz-v2.5-medium](https://huggingface.co/Miwa-Keita/zenz-v2.5-medium) by Miwa-Keita (CC BY-SA 4.0),

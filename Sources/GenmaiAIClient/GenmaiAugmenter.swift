@@ -413,7 +413,7 @@ public final class GenmaiAugmenter: ConversionAugmenter {
       converter = c
       self.options = options
       self.options.beams = width
-      await c.setDictionary(properNouns: advice?.properNouns, lattice: advice?.lattice)
+      await c.setDictionary(properNouns: advice?.properNouns, lattice: advice?.lattice, draft: advice?.draft)
     }
 
     func unload() {
@@ -472,7 +472,7 @@ public final class GenmaiAugmenter: ConversionAugmenter {
 
     func invalidateDictionaryResults() async {
       incrementals = []
-      await converter?.setDictionary(properNouns: advice?.properNouns, lattice: advice?.lattice)
+      await converter?.setDictionary(properNouns: advice?.properNouns, lattice: advice?.lattice, draft: advice?.draft)
     }
   }
 }
@@ -501,7 +501,12 @@ extension GenmaiAugmenter {
       if exact {
         let pool = zip(texts, scores).map { GenmaiCandidate(text: $0, score: $1) }
         let ranked = try await converter.rerank(pool, context: context, includeProposals: true)
-        return advice.rerank(ranked.map(\.text), ranked.map(\.score), reading, proposals)
+        let ordered = advice.rerank(ranked.map(\.text), ranked.map(\.score), reading, proposals)
+        let contextual = try await converter.rankInContext(ordered, reading: reading, context: context)
+        if let top = contextual.first, let preferred = advice.preferredSpelling(reading, top, context) {
+          return [preferred] + contextual.filter { $0 != preferred }
+        }
+        return contextual
       }
       return advice.rerank(texts, scores, reading, proposals)
     }
@@ -509,6 +514,9 @@ extension GenmaiAugmenter {
       let ranked = try await converter.rerank(candidates, context: context)
       texts = ranked.map(\.text)
       scores = ranked.map(\.score)
+    }
+    if exact, let top = texts.first, let preferred = advice.preferredSpelling(reading, top, context) {
+      return [preferred] + texts.filter { $0 != preferred }
     }
     let first = advice.rerank(texts, scores, reading, [])
     guard let winner = first.first, !proposals.isEmpty else { return first }

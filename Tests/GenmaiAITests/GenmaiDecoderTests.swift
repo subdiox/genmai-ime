@@ -82,6 +82,50 @@ struct GenmaiCoreMLModelTests {
     }
   }
 
+  @Test func packedScoresMatchIndependentPaths() async throws {
+    let model = try await GenmaiCoreMLModel.load(directory: GenmaiTestPaths.modelDirectory)
+    let prompt = GenmaiPrompt.ids(model.tokenizer, reading: "きしゃ", context: "新聞社の")
+    let paths = ["記者", "汽車", "記者", "帰社"].map {
+      GenmaiCoreMLModel.ScoringInput(prompt: prompt, output: model.tokenizer.encode($0) + [model.tokenizer.eosTokenID])
+    }
+    let other = GenmaiCoreMLModel.ScoringInput(
+      prompt: GenmaiPrompt.ids(model.tokenizer, reading: "きしゃ", context: "駅に着いた"),
+      output: paths[1].output)
+    let long = GenmaiCoreMLModel.ScoringInput(
+      prompt: Array(repeating: model.tokenizer.bosTokenID, count: model.config.promptSlots + 1), output: paths[0].output
+    )
+    for batch in [paths + [other], [long, other] + paths + [long]] {
+      let scores = try model.scores(batch)
+      for (input, score) in zip(batch, scores) {
+        let expected = try #require(try model.logProbs(of: input.output, after: input.prompt))
+        let actual = try #require(score)
+        #expect(abs(actual - expected.reduce(0.0) { $0 + Double($1) }) < 0.1)
+      }
+    }
+    let empty = GenmaiCoreMLModel.ScoringInput(prompt: prompt, output: [])
+    #expect(try model.scores([empty]) == [nil])
+  }
+
+  @Test func verifiedDraftRespectsLatticeAndFallsBack() async throws {
+    let model = try await GenmaiCoreMLModel.load(directory: GenmaiTestPaths.modelDirectory)
+    guard model.config.sentenceWidths != nil else { return }
+    let reading = "きょうはいいてんきですね"
+    let text = "今日はいい天気ですね"
+    let options = GenmaiOptions(beams: model.config.rows)
+    model.lattice = { key in
+      var edges = [[(end: Int, text: String)]](repeating: [], count: key.count)
+      edges[0] = [(key.count, text)]
+      return edges
+    }
+    model.dictionaryDraft = { _ in text }
+    let candidates = try model.convert(reading, options: options)
+    #expect(candidates.map(\.text) == [text])
+    model.dictionaryDraft = { _ in "晴天" }
+    #expect(try model.convert(reading, options: options).map(\.text) == [text])
+    model.dictionaryDraft = nil
+    #expect(try model.verifiedSentence(reading, context: "", options: options) == nil)
+  }
+
   @Test func draftsAreVerified() async throws {
     let dir = GenmaiTestPaths.modelDirectory
     let m = try await GenmaiCoreMLModel.load(directory: dir)
@@ -117,6 +161,22 @@ struct GenmaiCoreMLModelTests {
     let afterWest = choices(try #require(partial[2]))
     #expect(Set(afterWest.keys) == [0, 5, 6])
     #expect(Set(choices(try #require(first[3])).keys) == [0])
+  }
+
+  @Test(.enabled(if: GenmaiTestPaths.modelAvailable))
+  func contextRankingPreservesTheCandidatePool() async throws {
+    let model = try await GenmaiCoreMLModel.load(directory: GenmaiTestPaths.modelDirectory)
+    guard model.modelConfig.promptFormat == "zenzlc-dict1", let lm = model.modelConfig.selfLM else { return }
+    let texts = ["汽車", "帰社", "貴社", "喜捨", "記者", "きしゃ"]
+    let left = "新聞社の"
+    #expect(try model.rankInContext(texts, reading: "きしゃ", context: "  ") == texts)
+    #expect(try model.rankInContext(["記者"], reading: "きしゃ", context: left) == ["記者"])
+    let long = String(repeating: "あ", count: lm.contextCharacters / 2 + 1)
+    #expect(try model.rankInContext(texts, reading: long, context: left) == texts)
+    let result = try model.rankInContext(texts, reading: "きしゃ", context: left)
+    #expect(result.sorted() == texts.sorted())
+    #expect(result.first == "記者")
+    #expect(result.last == texts.last)
   }
 
   @Test(.enabled(if: GenmaiTestPaths.modelAvailable))

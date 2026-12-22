@@ -42,6 +42,15 @@ extension GenmaiCoreMLModel {
   public func extend(_ hyps: [GenmaiCandidate], part: String, context: String = "", options: GenmaiOptions = .init())
     throws -> [GenmaiCandidate]
   {
+    // Bound the number of preceding contexts on the sentence verification path.
+    let hyps =
+      dictionaryDraft != nil && hasSentenceModels && !options.draft && options.beams == config.rows
+        && options.minRatio == 0 && hyps.count > 2 ? Array(hyps.prefix(2)) : hyps
+    if let h = hyps.first, !h.text.isEmpty,
+      let verified = try verifiedSentence(part, context: context + h.text, options: options)
+    {
+      return verified.map { GenmaiCandidate(text: h.text + $0.text, score: h.score + $0.score) }
+    }
     let outs = try genBatch(
       part, contexts: hyps.map { context + $0.text },
       beams: hyps.count == 1 ? options.beams : options.chunkBeams, minRatio: options.minRatio,
@@ -61,10 +70,19 @@ extension GenmaiCoreMLModel {
       // Extra dictionary proposals must use the same score scale as the beam.
       let count = includeProposals ? best.count : min(lm.top, best.count)
       var ranked = Array(best.prefix(count))
+      let bonuses = try scores(ranked.map { languageInput($0.text, context: context, lm: lm) })
+      // In the absence of left context, give a strong independent
+      // language preference more weight than the usual tie-break.
+      var weight = lm.lam
+      if context.isEmpty, modelConfig.promptFormat == "zenzlc-dict1",
+        let first = bonuses.first ?? nil, let strongest = bonuses.compactMap({ $0 }).max(),
+        strongest - first > log(32.0)
+      {
+        weight = max(weight, 1)
+      }
       for i in ranked.indices {
-        try Task.checkCancellation()
-        guard let bonus = try languageScore(ranked[i].text, context: context, lm: lm) else { return best }
-        ranked[i].score += bonus
+        guard let bonus = bonuses[i] else { return best }
+        ranked[i].score += weight * bonus
       }
       best.replaceSubrange(0..<count, with: GenmaiSearch.best(ranked, count))
     }
@@ -76,26 +94,47 @@ extension GenmaiCoreMLModel {
   /// compares texts with each other. nil if the reading and the text do not fit into the prompt slots (the context
   /// is cut first).
   public func score(_ text: String, reading: String, context: String = "") throws -> Double? {
-    let hint = dictionaryHint(reading)
+    try scores([conversionInput(text, reading: reading, context: context, hint: dictionaryHint(reading))])[0]
+  }
+
+  func conversionInput(_ text: String, reading: String, context: String, hint: String) -> ScoringInput {
     let output = tokenizer.encode(text) + [tokenizer.eosTokenID]
     guard
       GenmaiPrompt.ids(tokenizer, reading: reading, context: "", hint: hint).count + output.count <= config.promptSlots
-    else {
-      return nil
-    }
-    let prompt = GenmaiPrompt.ids(tokenizer, reading: reading, context: context, hint: hint)
-    guard let lps = try logProbs(of: output, after: prompt) else {
-      return nil
-    }
-    return lps.reduce(0) { $0 + Double($1) }
+    else { return ScoringInput(prompt: [], output: []) }
+    return ScoringInput(
+      prompt: GenmaiPrompt.ids(tokenizer, reading: reading, context: context, hint: hint), output: output)
   }
 
-  func languageScore(_ text: String, context: String, lm: GenmaiConfig.SelfLM) throws -> Double? {
+  private func languageInput(_ text: String, context: String, lm: GenmaiConfig.SelfLM) -> ScoringInput {
     let room = max(0, max(0, lm.contextCharacters) - text.unicodeScalars.count)
     let left = GenmaiPrompt.preprocess(GenmaiPrompt.suffix(context, room))
     let prompt = [tokenizer.bosTokenID] + tokenizer.encode(GenmaiPrompt.contextMarker + left)
-    guard let scores = try logProbs(of: tokenizer.encode(text), after: prompt) else { return nil }
-    return lm.lam * scores.reduce(0) { $0 + Double($1) }
+    return ScoringInput(prompt: prompt, output: tokenizer.encode(text))
+  }
+
+  /// For short conversions, discount how likely each spelling is without the
+  /// surrounding text. The dictionary already shaped the shortlist. Omit hints
+  /// from both prompts so the only difference is the left context.
+  func rankInContext(_ texts: [String], reading: String, context: String) throws -> [String] {
+    guard modelConfig.promptFormat == "zenzlc-dict1", let lm = modelConfig.selfLM,
+      lm.lam > 0, lm.top > 0, texts.count > 1, !context.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      !reading.isEmpty, reading.unicodeScalars.count + context.unicodeScalars.count <= lm.contextCharacters / 2
+    else { return texts }
+    let count = min(5, texts.count)
+    let shortlist = texts.prefix(count)
+    var scores = Array(repeating: 0.0, count: count)
+    var inputs = [ScoringInput]()
+    for left in [context, ""] {
+      inputs += shortlist.map { conversionInput($0, reading: reading, context: left, hint: "") }
+      inputs += shortlist.map { languageInput($0, context: left, lm: lm) }
+    }
+    for (i, value) in try self.scores(inputs).enumerated() {
+      guard let value, value.isFinite else { return texts }
+      scores[i % count] += i < 2 * count ? value : -0.5 * value
+    }
+    let ranked = GenmaiSearch.stableSorted(Array(shortlist.indices)) { scores[$0] > scores[$1] }
+    return ranked.map { texts[$0] } + texts.dropFirst(count)
   }
 
   /// Converts `reading` (hiragana) after the left `context`; long readings are split at punctuation and the
@@ -103,6 +142,7 @@ extension GenmaiCoreMLModel {
   public func convert(_ reading: String, context: String = "", options: GenmaiOptions = .init()) throws
     -> [GenmaiCandidate]
   {
+    if let fast = try verifiedSentence(reading, context: context, options: options) { return fast }
     var hyps = [GenmaiCandidate(text: "", score: 0)]
     for c in GenmaiSearch.split(reading, chunk: options.chunk) {
       hyps = try extend(hyps, part: c, context: context, options: options)

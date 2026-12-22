@@ -146,12 +146,33 @@ public final class AIDictionaryScorer: Sendable {
     return out
   }
 
-  /// The cheapest path through the lattice of `reading` (system dictionary tokens + connection costs, uncovered
-  /// characters as themselves at `pathGapCost`): its text and the proper nouns and user dictionary words on it
-  /// (surface, reading, position of the reading, from the user dictionary).
-  public func bestPath(_ reading: String) -> (
+  public typealias DictionaryPath = (
     text: String, properNouns: [(surface: String, key: String, start: Int, user: Bool)]
-  )? {
+  )
+
+  private struct PathCache {
+    var revision = 0
+    var entry: (reading: String, generation: Int, path: DictionaryPath)?
+  }
+  private let lastPath = Mutex(PathCache())
+
+  /// Drafting, proper noun hints and the final proposals share one query.
+  /// Never publish a path computed across an invalidation.
+  public func bestPath(_ reading: String) -> DictionaryPath? {
+    let generation = learnedWords?.generation ?? 0
+    let cached = lastPath.withLock { ($0.revision, $0.entry) }
+    if let entry = cached.1, entry.reading == reading, entry.generation == generation {
+      return entry.path
+    }
+    guard let path = computePath(reading) else { return nil }
+    lastPath.withLock {
+      if $0.revision == cached.0 { $0.entry = (reading, generation, path) }
+    }
+    return path
+  }
+
+  /// The cheapest path through the lattice, allowing literal gaps.
+  private func computePath(_ reading: String) -> DictionaryPath? {
     let r = Array(reading)
     let m = r.count
     guard m > 0 else { return nil }
@@ -213,6 +234,88 @@ public final class AIDictionaryScorer: Sendable {
     )
   }
 
+  /// Resolve exact katakana transliterations of dictionary initialisms
+  /// and spoken product codes. Keep other parts of the model's text.
+  private func restoreInitialisms(_ top: String, reading: String) -> String? {
+    let runs = top.split { !($0 >= "ァ" && $0 <= "ヺ" || $0 == "ー") }
+    guard runs.contains(where: { $0.count >= 3 }) else { return nil }
+    var result = ""
+    var start = top.startIndex
+    for run in runs where run.count >= 3 {
+      let key = Japanese.katakanaToHiragana(run)
+      guard reading.contains(key) else { continue }
+      let words = lookupPrefix(key)
+      if words.contains(where: { $0.user && $0.keyLength == key.count }) { continue }
+      var replacement: String?
+      if let name = bestPath(key)?.text, Self.isInitialism(name),
+        words.contains(where: {
+          String($0.value) == name && $0.keyLength == key.count && posMatcher.isUniqueNoun($0.lid)
+        })
+      {
+        replacement = name
+      } else if let digit = Self.spokenDigits.firstIndex(where: { key.hasSuffix($0) }) {
+        let prefix = String(key.dropLast(Self.spokenDigits[digit].count))
+        // Require a dictionary abbreviation whose individual letters are
+        // actually pronounced in the input. Do not turn loanwords into codes.
+        for word in words where word.keyLength == prefix.count {
+          let letters = String(word.value)
+          guard Self.isInitialism(letters), letters.map({ Self.letterReadings[$0] ?? "" }).joined() == prefix else {
+            continue
+          }
+          replacement = letters + String(digit)
+          break
+        }
+      }
+      if let replacement {
+        result += top[start..<run.startIndex] + replacement
+        start = run.endIndex
+      }
+    }
+    guard start != top.startIndex else { return nil }
+    return result + top[start...]
+  }
+
+  private static func isInitialism(_ text: String) -> Bool {
+    text.utf8.count >= 2 && text.utf8.allSatisfy { (65...90).contains($0) }
+  }
+  private static let spokenDigits = ["ぜろ", "わん", "つー", "すりー", "ふぉー", "ふぁいぶ", "しっくす", "せぶん", "えいと", "ないん"]
+  private static let letterReadings = Dictionary(
+    uniqueKeysWithValues: zip(
+      "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+      [
+        "えー", "びー", "しー", "でぃー", "いー", "えふ", "じー", "えいち", "あい", "じぇー", "けー", "える", "えむ", "えぬ", "おー", "ぴー", "きゅー", "あーる",
+        "えす", "てぃー", "ゆー", "ぶい", "だぶりゅー", "えっくす", "わい", "ぜっと",
+      ]))
+
+  public func preferredSpelling(reading: String, over top: String, context: String) -> String? {
+    if let word = preferredHeadword(reading: reading, over: top) { return word }
+    if context.last?.isLetter == true, let first = top.first, first.wholeNumberValue != nil, let kana = reading.first,
+      top.count >= 3, let path = bestPath(reading), path.text.first == kana,
+      path.text.dropFirst() == top.dropFirst(), path.text != top,
+      lookupPrefix(reading).contains(where: { $0.keyLength == 1 && "にしごと".contains(kana) && $0.value == [kana] })
+    {
+      return path.text
+    }
+    return restoreInitialisms(top, reading: reading)
+  }
+
+  /// A long headword on the cheapest path is strong evidence against a
+  /// phonetic spelling assembled from unrelated fragments. Preserve genuine
+  /// whole-word alternatives and readings containing personal vocabulary.
+  public func preferredHeadword(reading: String, over top: String) -> String? {
+    let length = reading.count
+    guard length >= 4 else { return nil }
+    let full = lookupPrefix(reading).filter { $0.keyLength == length }
+    guard !full.contains(where: { $0.user || String($0.value) == top }),
+      full.contains(where: { $0.value.count >= 4 && $0.value.contains(where: AIReadingChecker.isKanji) }),
+      let path = bestPath(reading), !path.properNouns.contains(where: { $0.user }),
+      full.contains(where: {
+        $0.value.count >= 4 && $0.value.contains(where: AIReadingChecker.isKanji) && String($0.value) == path.text
+      })
+    else { return nil }
+    return path.text
+  }
+
   /// Outgoing dictionary edges at each reading position. Kana and literal input
   /// remain available even when no word covers a position.
   public func lattice(_ reading: String) -> [[(end: Int, text: String)]] {
@@ -227,6 +330,22 @@ public final class AIDictionaryScorer: Sendable {
         let text = String(word.value)
         if !text.isEmpty && !text.contains("\n") { edges.append((i + word.keyLength, text)) }
       }
+      // Add attested compound readings after a possible first member.
+      // Do not revive entries removed by a dictionary update.
+      if i > 0 && chars[i - 1].isLetter && Rendaku.initials.contains(chars[i]) {
+        for end in (i + 1)...min(chars.count, i + Rendaku.longest) {
+          let key = String(chars[i..<end])
+          guard let forms = Rendaku.words[key] else { continue }
+          let plain =
+            String(String(chars[i]).decomposedStringWithCanonicalMapping.unicodeScalars.prefix(1)) + key.dropFirst()
+          let entries = lookupPrefix(plain)
+          for form in forms where !edges.contains(where: { $0.end == end && $0.text == form }) {
+            if entries.contains(where: { $0.keyLength == end - i && String($0.value) == form }) {
+              edges.append((end, form))
+            }
+          }
+        }
+      }
       return edges
     }
   }
@@ -239,6 +358,10 @@ public final class AIDictionaryScorer: Sendable {
   /// Drops the cached costs (the user dictionary changed).
   public func clearCache() {
     results.withLock { $0.removeAll() }
+    lastPath.withLock {
+      $0.entry = nil
+      $0.revision &+= 1
+    }
   }
 
   private struct Word {
