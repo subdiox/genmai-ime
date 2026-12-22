@@ -1,6 +1,6 @@
 // genmai-cli session-eval: AI conversion through the real IME session layer.
 //
-//   genmai-cli session-eval [--timeout-ms N] [--candidates N] [--settle none|chunks|idle] [--limit N] [--errors]
+//   genmai-cli session-eval [--timeout-ms N] [--draft-beams N] [--candidates N] [--settle none|chunks|idle] [--limit N] [--errors]
 //                           [--typing-ms N[,N...]] [--space-delay-ms N] [--out-dir DIR] [--profile-copy DIR]
 //                           [--trace] [--debug-log] [--no-reading-check] [--dictionary-weight W]
 //                           <anco-format set.json>...
@@ -229,6 +229,9 @@ func runSessionEval(_ arguments: [String]) async {
     return true
   }
   let timeout = option("--timeout-ms").flatMap(Int.init) ?? AIConversionSettings.defaultTimeoutMilliseconds
+  guard let draftBeams = Int(option("--draft-beams") ?? String(AIConversionSettings.defaultDraftBeams)),
+    AIConversionSettings.draftBeamRange.contains(draftBeams)
+  else { fail("--draft-beams must be 1...5") }
   let candidates = option("--candidates").flatMap(Int.init) ?? AIConversionSettings.defaultCandidateCount
   let limit = option("--limit").flatMap(Int.init)
   let outDir = option("--out-dir")
@@ -249,7 +252,7 @@ func runSessionEval(_ arguments: [String]) async {
     option("--proposal-weight").flatMap(Double.init) ?? AIConversionSettings.defaultDictionaryProposalWeight
   if args.isEmpty {
     fail(
-      "usage: genmai-cli session-eval [--timeout-ms N] [--settle none|chunks|idle] [--typing-ms N[,N]] [--space-delay-ms N] [--errors] [--out-dir D] <set.json>..."
+      "usage: genmai-cli session-eval [--timeout-ms N] [--draft-beams N] [--settle none|chunks|idle] [--typing-ms N[,N]] [--space-delay-ms N] [--errors] [--out-dir D] <set.json>..."
     )
   }
 
@@ -285,7 +288,8 @@ func runSessionEval(_ arguments: [String]) async {
     fail("the Genmai engine is not available: \(String(describing: plain.loadError))")
   }
   var settings = AIConversionSettings(
-    enabled: true, timeoutMilliseconds: timeout, candidateCount: candidates, readingCheck: readingCheck,
+    enabled: true, timeoutMilliseconds: timeout, candidateCount: candidates, draftBeams: draftBeams,
+    readingCheck: readingCheck,
     dictionaryWeight: dictionaryWeight, dictionaryProposalWeight: proposalWeight,
     debugLog: debugLog)
   if let model {
@@ -301,8 +305,9 @@ func runSessionEval(_ arguments: [String]) async {
   }
   print(
     String(
-      format: "AI model %@ ready in %.2f s; timeout %d ms, %d candidates, %@", settings.resolvedModelDirectory.path,
-      Date().timeIntervalSince(loadStart), settings.timeoutMilliseconds, settings.candidateCount,
+      format: "AI model %@ ready in %.2f s; timeout %d ms, %d candidates, %d draft beams, %@",
+      settings.resolvedModelDirectory.path,
+      Date().timeIntervalSince(loadStart), settings.timeoutMilliseconds, settings.candidateCount, settings.draftBeams,
       "settle \(settle.rawValue)"))
   let ai = SessionHandlerBackend(aiHook: hook)
   await hook.waitForReadingCheck()

@@ -213,6 +213,24 @@ public final class AIDictionaryScorer: Sendable {
     )
   }
 
+  /// Outgoing dictionary edges at each reading position. Kana and literal input
+  /// remain available even when no word covers a position.
+  public func lattice(_ reading: String) -> [[(end: Int, text: String)]] {
+    let chars = Array(reading)
+    return chars.indices.map { i in
+      var edges: [(end: Int, text: String)] = []
+      let literal = String(chars[i])
+      edges.append((i + 1, literal))
+      let kana = Japanese.hiraganaToKatakana(literal)
+      if kana != literal { edges.append((i + 1, kana)) }
+      for word in lookupPrefix(String(chars[i...])) where word.keyLength > 0 && i + word.keyLength <= chars.count {
+        let text = String(word.value)
+        if !text.isEmpty && !text.contains("\n") { edges.append((i + word.keyLength, text)) }
+      }
+      return edges
+    }
+  }
+
   /// The text without its kanji ("西換気に行って" → "に って" without the space).
   static func kanaSkeleton(_ text: String) -> String {
     String(text.filter { !AIReadingChecker.isKanji($0) })

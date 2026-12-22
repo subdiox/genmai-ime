@@ -432,30 +432,40 @@ func conversionRequest() -> ConversionRequest {
   @Test func defaultsAndSanitizing() throws {
     let d = AIConversionSettings()
     #expect(!d.enabled)
-    #expect(d.timeoutMilliseconds == 300)
+    #expect(d.timeoutMilliseconds == 30)
     #expect(d.candidateCount == 5)
-    #expect(d.resolvedModelDirectory == AIConversionSettings.defaultModelDirectory(for: .medium))
-    #expect(d.resolvedModelDirectory.lastPathComponent == "genmai-310M")
+    #expect(d.resolvedModelDirectory == AIConversionSettings.defaultModelDirectory(for: .small))
+    #expect(d.resolvedModelDirectory.lastPathComponent == "genmai-90M")
     var overridden = d
-    overridden.modelSize = .small
     overridden.modelDirectory = "/tmp/m"
     #expect(overridden.resolvedModelDirectory.path == "/tmp/m")
-    #expect(overridden.modelDirectory(for: .medium) == AIConversionSettings.defaultModelDirectory(for: .medium))
     let decoded = try JSONDecoder().decode(
       AIConversionSettings.self,
-      from: Data(#"{"enabled": true, "timeout_ms": 1, "future": 3, "model_directory": ""}"#.utf8))
+      from: Data(#"{"enabled": true, "timeout_ms": -1, "future": 3, "model_directory": ""}"#.utf8))
     #expect(decoded.enabled)
     #expect(decoded.modelDirectory == nil)
     #expect(decoded.sanitized.timeoutMilliseconds == AIConversionSettings.timeoutRange.lowerBound)
     #expect(decoded.candidateCount == 5)
+    #expect(decoded.draftBeams == 2)
+    #expect(AIConversionSettings(draftBeams: 0).sanitized.draftBeams == 1)
+    #expect(AIConversionSettings(draftBeams: 6).sanitized.draftBeams == 5)
+    let custom = AIConversionSettings(timeoutMilliseconds: 0, draftBeams: 3)
+    #expect(try JSONDecoder().decode(AIConversionSettings.self, from: JSONEncoder().encode(custom)) == custom)
     #expect(decoded.readingCheck)
     let off = try JSONDecoder().decode(AIConversionSettings.self, from: Data(#"{"reading_check": false}"#.utf8))
     #expect(!off.readingCheck)
-    #expect(d.modelSize == .medium)
+    let legacy = try JSONDecoder().decode(
+      AIConversionSettings.self,
+      from: Data(#"{"enabled":true,"model_size":"medium","model_directory":"/tmp/genmai-310M"}"#.utf8))
+    #expect(legacy.enabled)
+    #expect(legacy.resolvedModelDirectory == d.resolvedModelDirectory)
+    #expect(!String(decoding: try JSONEncoder().encode(legacy), as: UTF8.self).contains("model_size"))
+    #expect(AIModelSize.allCases == [.small])
+    #expect(AIModelSize(repository: "subdiox/genmai-310M") == nil)
     let small = try JSONDecoder().decode(AIConversionSettings.self, from: Data(#"{"model_size": "small"}"#.utf8))
     #expect(small.modelSize == .small)
     let unknown = try JSONDecoder().decode(AIConversionSettings.self, from: Data(#"{"model_size": "huge"}"#.utf8))
-    #expect(unknown.modelSize == .medium)
+    #expect(unknown.modelSize == .small)
   }
 
   @Test func brokenFileFallsBackToDefaults() throws {
@@ -505,10 +515,8 @@ func conversionRequest() -> ConversionRequest {
     #expect(status.installedSize == nil)
     try release.info.save(to: dir)
     #expect(AIModelStatus.check(dir) == .found(dir, info: release.info))
-    #expect(AIModelStatus.check(dir).installedSize == .medium)
+    #expect(AIModelStatus.check(dir).installedSize == .small)
     #expect(!AIModelStatus.check(dir).needsInstall(release))
-    // the other model is chosen in the settings
-    #expect(AIModelStatus.check(dir).needsInstall(GenmaiModelReleaseTests.release("0.2.0", size: .small)))
     #expect(AIModelStatus.check(dir).needsInstall(GenmaiModelReleaseTests.release("0.10.0")))
     #expect(!AIModelStatus.check(dir).needsInstall(GenmaiModelReleaseTests.release("0.1.0")))
     #expect(AIModelStatus.check(dir.appending(path: "none")).needsInstall(release))
@@ -518,20 +526,19 @@ func conversionRequest() -> ConversionRequest {
 // MARK: - Model installation
 
 @Suite struct GenmaiModelReleaseTests {
-  static func release(_ version: String, size: AIModelSize = .medium) -> GenmaiModelRelease {
+  static func release(_ version: String, size: AIModelSize = .small) -> GenmaiModelRelease {
     GenmaiModelRelease(
       info: GenmaiModelInfo(version: version, repository: size.repository, revision: "v\(version)"), files: [])
   }
 
   @Test func modelSizes() {
     #expect(AIModelSize.small.repository == "subdiox/genmai-90M")
-    #expect(AIModelSize.medium.repository == "subdiox/genmai-310M")
     #expect(AIModelSize.small.modelName == "genmai-90M")
     #expect(AIModelSize(repository: "subdiox/genmai-90M") == .small)
     #expect(AIModelSize(repository: "someone/else") == nil)
   }
 
-  /// Excerpts of the Hugging Face API answers for subdiox/genmai-310M.
+  /// Excerpts of the Hugging Face API answers for subdiox/genmai-90M.
   static let refs = Data(
     #"""
     {"tags":[{"name":"v0.1.0","ref":"refs/tags/v0.1.0","targetCommit":"876391d"},
@@ -571,10 +578,10 @@ func conversionRequest() -> ConversionRequest {
           checksum: .sha256("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")))
     #expect(throws: AIModelInstallError.self) { try GenmaiModelRelease.files(Data("[]".utf8)) }
     let r = GenmaiModelRelease(
-      info: GenmaiModelInfo(version: "1.0.0", repository: "subdiox/genmai-310M", revision: "v1.0.0"), files: files)
+      info: GenmaiModelInfo(version: "1.0.0", repository: "subdiox/genmai-90M", revision: "v1.0.0"), files: files)
     #expect(r.downloadSize == 921 + 394_106 + 282_924_021)
     #expect(
-      r.url(of: files[2]).absoluteString == "https://huggingface.co/subdiox/genmai-310M/resolve/v1.0.0/model-coreml.zip"
+      r.url(of: files[2]).absoluteString == "https://huggingface.co/subdiox/genmai-90M/resolve/v1.0.0/model-coreml.zip"
     )
     // a release without the Core ML model cannot be installed
     let fp32Only = Data(
@@ -623,8 +630,9 @@ func conversionRequest() -> ConversionRequest {
         #"{"model_type": "gpt2", "n_layer": 24, "n_embd": 1024, "n_head": 16, "vocab_size": 6000, "n_positions": 1024\#(extra)}"#
           .utf8)
     }
-    #expect(GenmaiModelRelease.isCompatible(config: config("")))
-    #expect(GenmaiModelRelease.isCompatible(config: config(#", "genmai_prompt_format": "zenzlc""#)))
+    #expect(!GenmaiModelRelease.isCompatible(config: config("")))
+    #expect(!GenmaiModelRelease.isCompatible(config: config(#", "genmai_prompt_format": "zenzlc""#)))
+    #expect(GenmaiModelRelease.isCompatible(config: config(#", "genmai_prompt_format": "zenzlc-dict1""#)))
     #expect(!GenmaiModelRelease.isCompatible(config: config(#", "genmai_prompt_format": "chat""#)))
     #expect(!GenmaiModelRelease.isCompatible(config: Data(#"{"model_type": "llama"}"#.utf8)))
     #expect(!GenmaiModelRelease.isCompatible(config: Data("nope".utf8)))
@@ -825,6 +833,27 @@ struct AIConversionHookTests {
       #expect(fake.converted.isEmpty)
       #expect(fake.prepared.isEmpty)
       #expect(hook.lastConversion == nil)
+    }
+  }
+
+  @Test func zeroTimeoutOnlyUsesReadyResults() async throws {
+    try await withScopedProfile {
+      let fake = FakeAugmenter(["はしをわたりはじめた": ["橋を渡り始めた"]])
+      let settings = AIConversionSettings(enabled: true, timeoutMilliseconds: 0)
+      let (ai, hook) = makeAI(fake, settings: settings)
+      ai.type("hashiwowatarihajimeta")
+      var space = KeyEvent()
+      space.specialKey = .space
+      #expect(hook.conversionWait(for: space) == nil)
+      #expect(SessionDriver.preedit(await ai.space()) == "橋をわたり始めた")
+      #expect(hook.lastConversion?.waited == .zero)
+      #expect(fake.converted.isEmpty)
+
+      let ready = FakeAugmenter([:])
+      ready.lock.withLock { $0.results["はしをわたりはじめた\u{0}"] = ["橋を渡り始めた"] }
+      let (cached, _) = makeAI(ready, settings: settings)
+      #expect(SessionDriver.preedit(await cached.convert("hashiwowatarihajimeta")) == "橋を渡り始めた")
+      #expect(ready.converted.isEmpty)
     }
   }
 

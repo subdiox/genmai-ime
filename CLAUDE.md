@@ -108,16 +108,9 @@ mozc/src/...` provenance comments.
 
 ## AI conversion (GenmaiAI)
 
-The genmai models decode the conversion from the reading by beam search on Core ML (Neural Engine). Two models, each
-its own Hugging Face repository with its own releases (git tags vX.Y.Z), same tokenizer, prompt format and file
-layout (CC BY-SA 4.0): **genmai-310M** ([subdiox/genmai-310M](https://huggingface.co/subdiox/genmai-310M), "medium",
-the default; GPT-2, character-level, 24 layers, 1024 dim) and **genmai-90M**
-([subdiox/genmai-90M](https://huggingface.co/subdiox/genmai-90M), "small", distilled from genmai-310M into
-zenz-v3.2-small; 12 layers, 768 dim). Release **v1.0.0** of each: `config.json` (`genmai_prompt_format` zenzlc),
-`tokenizer.json` / `tokenizer_config.json`, the fp32 `model.safetensors` (HF layout, for transformers and the Core ML
-conversion) and **`model-coreml.zip`** (what the IME installs). The Swift decoder is a port of the Python reference
-decoder of the training code (genmai research repo); an MLX decoder existed before 1.0.0 and was removed (Core ML
-needs a fraction of the memory: genmai-310M 80–140 MB vs. 1–2.7 GB).
+Genmai downloads a single dictionary-aware model from `subdiox/genmai-90M`. The `zenzlc-dict1` prompt includes
+proper nouns from the dictionary. `GenmaiConstraint` intersects the byte-level vocabulary and the spelling lattice
+for each chunk, including draft verification. The exact pass applies the self-LM scores from config.json.
 
 - `GenmaiTokenizer` (byte-level BPE from tokenizer.json, ids identical to the HF GPT2Tokenizer; fixtures in
   `Tests/Fixtures/genmai/`), `GenmaiPrompt` (format `zenzlc`: left context first, up to 500 characters, then the
@@ -125,11 +118,10 @@ needs a fraction of the memory: genmai-310M 80–140 MB vs. 1–2.7 GB).
   search (GenmaiSearch.swift: `genBatch` / `extend` / `convert` / `split` at 40-character chunks,
   `score`), `GenmaiConverter` (actor owning the model; `workLock` serializes and measures the work of all
   converters), `GenmaiIncrementalConverter` (converts finished chunks while typing).
-- The model is not bundled. `AIModelSize` (small / medium) names the repositories and the memory AI conversion adds
-  with each (`memoryMegabytes`: 90 / 150, shown in the AI tab's model picker). `GenmaiModelRelease.latest(repository:)`
+- The model is downloaded separately. `GenmaiModelRelease.latest(repository:)`
   (GenmaiClient/AIConversion) asks the Hugging Face API for the repository's tags (`/api/models/<repository>/refs`),
   takes the vX.Y.Z tags newest first and returns the first whose config.json this IME can run (`isCompatible`: gpt2,
-  `genmai_prompt_format` zenzlc or absent) and that has config.json, tokenizer.json and `model-coreml.zip`, with
+  `genmai_prompt_format` zenzlc-dict1) and that has config.json, tokenizer.json and `model-coreml.zip`, with
   their sizes and checksums from `/api/models/.../tree/<tag>` (LFS sha256 for the archive, git blob sha1 for the
   small files). **Nothing about a release is hard-coded**: publishing a new tag is enough, unless it needs decoder
   changes (then give it another prompt format / model type, or another archive name for a Core ML format older IMEs
@@ -141,17 +133,8 @@ needs a fraction of the memory: genmai-310M 80–140 MB vs. 1–2.7 GB).
   repository and release) one at a time (other files are left alone) and then loads the installed functions once on
   the Neural Engine (phase `preparing`): the first ANE load compiles the model (~20 s for genmai-310M) and the system
   caches that **per path** (another process loads it in 0.3 s; a copied or moved model compiles again), so it must
-  happen at the final path. **Each model has its own directory** (`AIConversionSettings.defaultModelDirectory(for:)`:
-  `~/Library/Application Support/Genmai/models/genmai-90M` / `genmai-310M`; `model_directory` overrides the selected
-  one's), so both can be installed; the setting `model_size` (AI tab "Model to use") picks the one the IME loads
-  (`resolvedModelDirectory`). `AIModelInstaller.uninstall` removes only a model's files (and its directory if nothing
-  else is left). Front ends: the settings tab "AI" (one row per model: installed version and size on disk, "In use",
-  Download / Update when the latest release is newer, progress incl. "preparing" and cancel, "Remove…" after a
-  confirmation; the latest releases are looked up when the tab is shown; installs and removals send RELOAD and
-  `GenmaiAugmenter` reloads because `AIModelStatus.identity` — size and mtime of the model files — changed), the
-  welcome window ("Turn On AI Conversion"), `genmai-cli install [--size small|medium] [--tag vX.Y.Z]` and
-  `Tools/prepare_genmai_model.sh [--size small]`. Tests use `$GENMAI_MODEL_DIR`, else the models' directories
-  (medium first), and skip without a Core ML model there.
+  happen at the final path. The default directory is `~/Library/Application Support/Genmai/models/genmai-90M`.
+  Install via the AI tab, welcome window or `genmai-cli install [--tag vX.Y.Z]`. Tests respect `GENMAI_MODEL_DIR`.
 - **New model release:** convert the fp32 checkpoint with `Tools/coreml/genmai_coreml.py` (below; it writes
   `model-coreml.zip`), check it (`genmai-cli eval --model <out dir>`, `GENMAI_MODEL_DIR=<out dir> swift test --filter
   GenmaiAITests`), upload `model-coreml.zip` next to config.json, tokenizer.json and model.safetensors, and tag.
@@ -221,12 +204,12 @@ unchanged; the hook only forwards). GenmaiCore and GenmaiSession contain no AI c
   conversion of the composition).
 - **The conversion key never blocks.** `augmentConversion` only uses a result that is already there
   (`ConversionAugmenter.readyResult`). A result still in flight is awaited *before* the key is evaluated:
-  `AIConversionHook.conversionWait(for:)` returns a task bounded by `timeout_ms` (default 300; on timeout the
+  `AIConversionHook.conversionWait(for:)` returns a task bounded by `timeout_ms` (default 30 ms; zero skips the wait; on timeout the
   conversion is cancelled, not awaited). `GenmaiInputController.aiConversionGate` reports the key as handled,
   queues it and the keys typed meanwhile and sends them in order afterwards; any other converter request first
   flushes the queue. In-process clients use `hook.sendKey(_:via:)`.
 - **Background conversion (`GenmaiAugmenter`)**, after every composition change: (1) exact conversion of the
-  finished chunks, (2) speculative conversion of the whole composition with draft-and-verify, latest wins (at most
+  finished chunks, (2) speculative conversion with draft-and-verify (last chunk: `draft_beams`, 1–5, default 2), latest wins (at most
   one running and one waiting), (3) after a 400 ms pause an exact conversion that restores the full n-best list.
   Results are cached (8). The reading is the preedit without pending romaji letters (full-width in the default
   preedit form: かいｓ → かい); a pending ｎ counts as ん, like the engine's conversion query.
@@ -273,14 +256,14 @@ unchanged; the hook only forwards). GenmaiCore and GenmaiSession contain no AI c
   activation, RESET_CONTEXT or an empty preceding text. The model tends to copy the context: a wrong conversion
   committed earlier in the same field can be repeated.
 - **Settings:** `<profile>/ai_conversion.json` (`AIConversionSettings`: `enabled`, `timeout_ms`, `candidates`,
-  `model_directory`, `model_size`, `reading_check`, `dictionary_weight`, `dictionary_proposal_weight`, `debug_log`),
+  `model_directory`, `reading_check`, `dictionary_weight`, `dictionary_proposal_weight`, `debug_log`),
   edited in the settings tab "AI" and re-read on the reload notification. `model_directory`, `reading_check`, the
   dictionary weights and `debug_log` have no UI (development / diagnosis);
   the model folder is managed by the installer, so the AI tab shows only which model and release is installed.
 - **Debug log (opt-in):** `"debug_log": true` appends one line per AI event to `<profile>/ai_debug.log` (rotated at
   8 MB): source (`ready` / `awaited` / `timeout` / `error` / `suggestion` / `refine`), reading, last 40 characters of
   context, latency, n-best and what was shown. **It contains the typed text**; turn it off after diagnosing.
-- **Evaluation:** `genmai-cli session-eval [--timeout-ms N] [--settle none|chunks|idle] [--typing-ms N[,N]]
+- **Evaluation:** `genmai-cli session-eval [--timeout-ms N] [--draft-beams N] [--settle none|chunks|idle] [--typing-ms N[,N]]
   [--space-delay-ms N] [--trace] [--errors] [--profile-copy DIR] [--debug-log] [--no-reading-check] [--out-dir D]
   <set.json>...` types each reading through `SessionHandlerBackend` with and without the hook (real-time typing with `--typing-ms`),
   presses the conversion key and reports accuracy, latency, where the result came from and the model's busy time

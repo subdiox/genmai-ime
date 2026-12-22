@@ -66,8 +66,18 @@ public struct GenmaiConfig: Sendable, Codable {
   public var layerNormEpsilon: Float
   public var vocabSize: Int
   public var nPositions: Int
-  /// The prompt format the model was trained with (`genmai_prompt_format`; only "zenzlc" is supported).
+  /// The prompt format the model was trained with (`genmai_prompt_format`).
   public var promptFormat: String?
+  struct SelfLM: Sendable, Codable {
+    let lam: Double
+    let contextCharacters: Int
+    enum CodingKeys: String, CodingKey {
+      case lam, top
+      case contextCharacters = "ctx_chars"
+    }
+    let top: Int
+  }
+  var selfLM: SelfLM?
 
   enum CodingKeys: String, CodingKey {
     case nLayer = "n_layer"
@@ -76,6 +86,7 @@ public struct GenmaiConfig: Sendable, Codable {
     case layerNormEpsilon = "layer_norm_epsilon"
     case vocabSize = "vocab_size"
     case nPositions = "n_positions"
+    case selfLM = "genmai_self_lm"
     case promptFormat = "genmai_prompt_format"
   }
 }

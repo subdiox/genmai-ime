@@ -21,7 +21,7 @@ Nothing you type leaves your Mac.
 
 ### Accuracy
 
-Strict top-1 accuracy through the IME session layer (`genmai-cli session-eval`, M4 Pro, typing at 120 ms per kana):
+Reference measurements before the low-latency defaults (300 ms wait, five beams). Strict top-1 accuracy through the IME session layer (`genmai-cli session-eval`, M4 Pro, typing at 120 ms per kana):
 
 | | AJIMEE-Bench (200) | everyday sentences (101) |
 |---|---|---|
@@ -63,8 +63,7 @@ To make a release, bump `kProductVersion` in `Sources/GenmaiBase/VersionDef.swif
 
 The iOS app adds Genmai as a keyboard: 12 keys with toggle input and flicks (kana, letters, numbers) or QWERTY
 romaji, a candidate bar, the conversion and suggestion settings and the user dictionary of the macOS version, all
-from the same engine, and the same AI conversion (download the model in the app's AI settings; the small model is the
-default on iOS).
+from the same engine, and the same AI conversion (download the model in the app's AI settings).
 
 ```sh
 brew install xcodegen
@@ -100,25 +99,24 @@ Settings and learning data live in `~/Library/Application Support/Genmai`.
 
 ### AI conversion
 
-The model is not part of the app. There are two, picked under **Model** in the settings (tab "AI"):
+In the AI tab, click **Download** (or **Update**). Genmai retrieves the latest compatible model from
+[Hugging Face](https://huggingface.co/subdiox/genmai-90M), verifies the checksums and prepares it for the
+Neural Engine. You can also run `Tools/prepare_genmai_model.sh`. The previous model selection is ignored.
 
-| model | download | memory | accuracy (daily / AJIMEE, top-1) | conversion key while typing (median) |
-|---|---|---|---|---|
-| Medium: [genmai-310M](https://huggingface.co/subdiox/genmai-310M) (default) | 283 MB | about 150 MB | 94 % / 93 % | 30 / 39 ms |
-| Small: [genmai-90M](https://huggingface.co/subdiox/genmai-90M) | 82 MB | about 90 MB | 93 % / 87 % | 16 / 22 ms |
+The decoder passes proper nouns from the active dictionary to each chunk of a `zenzlc-dict1`
+prompt. The exact pass after a typing pause uses up to ten beams and the model's self-LM scores. The speculative
+pass skips self-LM. Both use the existing dictionary proposals and reading check. For `zenzlc-dict1`, each beam follows the active
+system, user and learned dictionary entries or literal kana. The decoder checks draft prefixes too and permits
+EOS only after the entire reading is covered. Setting `dictionary_weight` to zero disables these constraints.
 
-(Core ML on the Neural Engine, M4 Pro; memory = what AI conversion adds to the input method at most while
-converting.) The tab looks up the latest release of the chosen model on Hugging Face and offers **Download**: it
-downloads the model (checked against the checksums Hugging Face lists), installs it into
-`~/Library/Application Support/Genmai/models/<model>` and prepares it for the Neural Engine (once, about 20 s).
-Both models can be installed; **Model to use** picks one, and each model's row shows its version and size on disk,
-offers **Update** when a newer release is out and **Remove…** to delete it. From the command line:
+Then turn on **Use AI conversion** in the same tab. For fast typing, set **Maximum wait at the conversion key**
+to 30 ms and the beam width while typing to 2. These are the defaults for new settings. Existing saved wait
+times are preserved. A wait of 0 ms uses only AI results already available at conversion time. If the model
+misses the deadline, the dictionary supplies the conversion. Shorter waits can reduce AI coverage.
+The beam width affects the last chunk while typing. After a 400 ms pause the converter refines the result
+with up to ten beams.
 
-```sh
-Tools/prepare_genmai_model.sh [--size small]     # = genmai-cli install [--size small]
-```
-
-Then turn on **Use AI conversion** in the same tab. The settings are stored in
+The settings are stored in
 `~/Library/Application Support/Genmai/ai_conversion.json`. AI candidates that cannot be read as the input
 (e.g. 母は歯痒いらしい for ははははがいたいらしい) are dropped by a check against the dictionary.
 
@@ -156,7 +154,7 @@ mobile), 79/79 session scenario files, the 680-case evaluation set, and byte-ide
 
 ### Evaluation
 
-`genmai-cli session-eval [--typing-ms N] [--errors] <set.json>` types readings through the session layer with and
+`genmai-cli session-eval [--typing-ms N] [--timeout-ms N] [--draft-beams N] [--errors] <set.json>` types readings through the session layer with and
 without AI conversion and reports accuracy and latency (see `CLAUDE.md`).
 
 ## License and acknowledgments

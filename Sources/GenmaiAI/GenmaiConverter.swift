@@ -59,6 +59,25 @@ public actor GenmaiConverter {
     tokenizer = m.tokenizer
   }
 
+  public func setDictionary(
+    properNouns lookup: (@Sendable (String) -> [String])?,
+    lattice: (@Sendable (String) -> [[(end: Int, text: String)]]?)?
+  ) {
+    model.lattice = lattice
+    model.properNouns = lookup
+    model.clearPromptCache()
+  }
+
+  public var beamWidth: Int {
+    min(model.config.rows, max(5, model.modelConfig.selfLM?.top ?? 5))
+  }
+
+  public func rerank(_ candidates: [GenmaiCandidate], context: String, includeProposals: Bool = false) throws
+    -> [GenmaiCandidate]
+  {
+    try Self.measured { try model.rerank(candidates, context: context, includeProposals: includeProposals) }
+  }
+
   /// Runs one conversion, so that the first conversion the user waits for is fast.
   public func warmup() {
     Self.measured { _ = try? model.convert("きょうはいいてんきですね", context: "あ") }

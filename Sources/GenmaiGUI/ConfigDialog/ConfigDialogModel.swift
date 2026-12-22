@@ -268,7 +268,7 @@ public final class ConfigDialogModel {
   /// Not in Mozc: the AI tab (ai_conversion.json, saved together with the config).
   public var aiValues = AIConversionSettings() {
     didSet {
-      if aiValues.modelDirectory != oldValue.modelDirectory || aiValues.modelSize != oldValue.modelSize {
+      if aiValues.modelDirectory != oldValue.modelDirectory {
         refreshAIModelStatus()
       }
       if !isLoading && aiValues != oldValue {
@@ -276,11 +276,7 @@ public final class ConfigDialogModel {
       }
     }
   }
-  /// Which model files exist in each model's directory (both models can be installed; `modelSize` picks the one the
-  /// IME uses).
   public private(set) var aiModelStatuses: [AIModelSize: AIModelStatus] = [:]
-  /// Bytes of each installed model on disk.
-  public private(set) var aiModelDiskSizes: [AIModelSize: Int64] = [:]
   /// Not in Mozc: the model download / installation started from the AI tab (one at a time).
   public private(set) var aiModelInstall = AIModelInstallState.idle
   /// The model `aiModelInstall` is about.
@@ -386,22 +382,7 @@ public final class ConfigDialogModel {
       let directory = aiValues.modelDirectory(for: size)
       let status = AIModelStatus.check(directory)
       aiModelStatuses[size] = status
-      aiModelDiskSizes[size] = status.isFound ? Self.diskSize(of: directory) : nil
     }
-  }
-
-  /// Bytes of the files in `directory` (recursively).
-  static func diskSize(of directory: URL) -> Int64 {
-    guard
-      let files = FileManager.default.enumerator(
-        at: directory, includingPropertiesForKeys: [.totalFileAllocatedSizeKey, .isRegularFileKey])
-    else { return 0 }
-    var total: Int64 = 0
-    for case let url as URL in files {
-      let values = try? url.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .isRegularFileKey])
-      if values?.isRegularFile == true { total += Int64(values?.totalFileAllocatedSize ?? 0) }
-    }
-    return total
   }
 
   /// Looks up the newest release of each model on Hugging Face (when the AI tab is shown; again after a failure or
@@ -482,8 +463,7 @@ public final class ConfigDialogModel {
   /// The "Remove…" button of a model's row: asks first, then deletes its files (`performRemoveAIModel`).
   public func removeAIModel(_ size: AIModelSize) {
     guard aiModelStatus(size).isFound, !aiModelInstall.isRunning else { return }
-    let question = String(
-      format: AIStrings.text(.removeConfirm), size.modelName, AIStrings.bytes(aiModelDiskSizes[size] ?? 0))
+    let question = AIStrings.text(.removeConfirm)
     showQuestion(question) { [weak self] in
       self?.performRemoveAIModel(size)
     }

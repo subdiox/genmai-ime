@@ -54,20 +54,48 @@ extension GenmaiCoreMLModel {
     return GenmaiSearch.best(next, options.beams)
   }
 
+  func rerank(_ candidates: [GenmaiCandidate], context: String, includeProposals: Bool) throws -> [GenmaiCandidate] {
+    var best = candidates
+    // Keep speculative typing fast. The exact pass after a pause scores the n-best.
+    if let lm = modelConfig.selfLM, lm.lam > 0, lm.top > 0 {
+      // Extra dictionary proposals must use the same score scale as the beam.
+      let count = includeProposals ? best.count : min(lm.top, best.count)
+      var ranked = Array(best.prefix(count))
+      for i in ranked.indices {
+        try Task.checkCancellation()
+        guard let bonus = try languageScore(ranked[i].text, context: context, lm: lm) else { return best }
+        ranked[i].score += bonus
+      }
+      best.replaceSubrange(0..<count, with: GenmaiSearch.best(ranked, count))
+    }
+    return best
+  }
+
   /// The model's score of `text` as the output for `reading` after `context` in one sequence (sum of the log-probs
   /// of its tokens and EOS): a candidate's score for a reading of one chunk (`split`); for longer readings it
   /// compares texts with each other. nil if the reading and the text do not fit into the prompt slots (the context
   /// is cut first).
   public func score(_ text: String, reading: String, context: String = "") throws -> Double? {
+    let hint = dictionaryHint(reading)
     let output = tokenizer.encode(text) + [tokenizer.eosTokenID]
-    guard GenmaiPrompt.ids(tokenizer, reading: reading, context: "").count + output.count <= config.promptSlots else {
+    guard
+      GenmaiPrompt.ids(tokenizer, reading: reading, context: "", hint: hint).count + output.count <= config.promptSlots
+    else {
       return nil
     }
-    let prompt = GenmaiPrompt.ids(tokenizer, reading: reading, context: context)
+    let prompt = GenmaiPrompt.ids(tokenizer, reading: reading, context: context, hint: hint)
     guard let lps = try logProbs(of: output, after: prompt) else {
       return nil
     }
     return lps.reduce(0) { $0 + Double($1) }
+  }
+
+  func languageScore(_ text: String, context: String, lm: GenmaiConfig.SelfLM) throws -> Double? {
+    let room = max(0, max(0, lm.contextCharacters) - text.unicodeScalars.count)
+    let left = GenmaiPrompt.preprocess(GenmaiPrompt.suffix(context, room))
+    let prompt = [tokenizer.bosTokenID] + tokenizer.encode(GenmaiPrompt.contextMarker + left)
+    guard let scores = try logProbs(of: tokenizer.encode(text), after: prompt) else { return nil }
+    return lm.lam * scores.reduce(0) { $0 + Double($1) }
   }
 
   /// Converts `reading` (hiragana) after the left `context`; long readings are split at punctuation and the

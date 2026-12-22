@@ -1,6 +1,6 @@
 // The AI conversion settings of the iOS app (not in Mozc): the macOS AI tab's settings and model management (the
-// same `ConfigDialogModel` state and `AIStrings`) in an iOS form. The models go into the shared profile, where the
-// keyboard extension loads the selected one; it picks the change up when it appears (RELOAD through
+// same `ConfigDialogModel` state and `AIStrings`) in an iOS form. The model goes into the shared profile, where the
+// keyboard extension loads it; it picks the change up when it appears (RELOAD through
 // `ToolCommandQueue`).
 
 #if os(iOS)
@@ -22,28 +22,7 @@
           }
         }
         Section {
-          Picker(AIStrings.text(.size), selection: $model.aiValues.modelSize) {
-            ForEach(AIModelSize.allCases, id: \.self) { size in
-              Text(verbatim: AIStrings.sizeName(size)).tag(size)
-            }
-          }
-          .pickerStyle(.inline)
-          .labelsHidden()
-        } header: {
-          Text(verbatim: AIStrings.text(.size))
-        } footer: {
-          VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: AIStrings.text(.sizeNote))
-            if !model.aiModelStatus().isFound {
-              Label(AIStrings.text(.selectedMissing), systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-            }
-          }
-        }
-        Section {
-          ForEach(AIModelSize.allCases, id: \.self) { size in
-            IOSModelRow(model: model, size: size)
-          }
+          IOSModelRow(model: model, size: .default)
         } header: {
           Text(verbatim: AIStrings.text(.sectionModel))
         }
@@ -57,7 +36,7 @@
     }
   }
 
-  /// One model: installed version and size, in use, download / update with progress, removal (swipe or button).
+  /// Installed version, download / update with progress, removal (swipe or button).
   private struct IOSModelRow: View {
     let model: ConfigDialogModel
     let size: AIModelSize
@@ -68,18 +47,7 @@
       VStack(alignment: .leading, spacing: 8) {
         HStack {
           VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-              Text(verbatim: AIStrings.rowTitle(size))
-                .font(.headline)
-              if model.aiValues.modelSize == size {
-                Text(verbatim: AIStrings.text(.inUse))
-                  .font(.caption)
-                  .padding(.horizontal, 6)
-                  .padding(.vertical, 1)
-                  .background(.tint.opacity(0.15), in: .capsule)
-              }
-            }
-            Text(verbatim: AIStrings.rowStatus(status, diskSize: model.aiModelDiskSizes[size]))
+            Text(verbatim: AIStrings.rowStatus(status))
               .font(.subheadline)
               .foregroundStyle(.secondary)
           }

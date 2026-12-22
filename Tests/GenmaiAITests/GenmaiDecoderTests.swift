@@ -95,3 +95,42 @@ struct GenmaiCoreMLModelTests {
     #expect(drafted.first?.text == plain.first?.text)
   }
 }
+
+@Suite struct GenmaiConstraintTests {
+  @Test func splitScalarsCrossWordTokensAndAmbiguousReadings() throws {
+    let graph = GenmaiConstraint([[(1, "西"), (2, "西"), (2, "西神吉")], [(2, "換気")]])
+    var trie = GenmaiTokenTrie()
+    let bytes = Array("西".utf8)
+    trie.insert([bytes[0]], id: 1)
+    trie.insert(Array(bytes.dropFirst()), id: 2)
+    trie.insert(Array("西換気".utf8), id: 3)
+    trie.insert(Array("西関東".utf8), id: 4)
+    trie.insert(Array("換気".utf8), id: 5)
+    trie.insert(Array("神吉".utf8), id: 6)
+    func choices(_ state: GenmaiConstraint.State) -> [Int: GenmaiConstraint.State] {
+      graph.transitions(from: state, vocabulary: trie, eos: 0)
+    }
+    let first = choices([0])
+    #expect(Set(first.keys) == [1, 3])
+    let partial = choices(try #require(first[1]))
+    #expect(Set(partial.keys) == [2])
+    let afterWest = choices(try #require(partial[2]))
+    #expect(Set(afterWest.keys) == [0, 5, 6])
+    #expect(Set(choices(try #require(first[3])).keys) == [0])
+  }
+
+  @Test(.enabled(if: GenmaiTestPaths.modelAvailable))
+  func beamAndDraftMustFollowTheCurrentLattice() async throws {
+    let model = try await GenmaiCoreMLModel.load(directory: GenmaiTestPaths.modelDirectory)
+    guard model.modelConfig.promptFormat == "zenzlc-dict1" else { return }
+    let reading = "きょうはいいてんきですね"
+    let fast = GenmaiOptions(beams: 2, draft: true, draftMargin: 0)
+    _ = try model.convert(reading, options: fast)
+    // Deliberately exclude the model's usual top result, including its first token.
+    model.lattice = { _ in [[(1, "猫")], [(2, "犬")]] }
+    for options in [fast, GenmaiOptions()] {
+      let results = try model.convert(reading, options: options)
+      #expect(results.map(\.text) == ["猫犬"])
+    }
+  }
+}

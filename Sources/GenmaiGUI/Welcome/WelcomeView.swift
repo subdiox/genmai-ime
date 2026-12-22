@@ -27,12 +27,12 @@
         "After you log out and log back in, choose [ProductName] in the input menu in the menu bar, or switch with Control-Space.",
       .aiTitle: "AI conversion",
       .aiDetail:
-        "In addition to the dictionary-based conversion, a language model on your Mac converts whole sentences. Your input is never sent over the network. Turning it on downloads the model (%@).",
+        "In addition to the dictionary-based conversion, a language model on your Mac converts whole sentences. Your input is never sent over the network. Turning it on downloads the model.",
       .enableAI: "Turn On AI Conversion",
       .later: "Not Now",
       .done: "Done",
       .checking: "Looking up the model…",
-      .downloading: "Downloading… %@ of %@",
+      .downloading: "Downloading…",
       .installing: "Installing…",
       .preparing: "Preparing the model for the Neural Engine… (first time only, about 20 seconds)",
       .enabled: "AI conversion is on.",
@@ -49,12 +49,12 @@
       .switchDetail: "ログアウトしてもう一度ログインしたあと、メニューバーの入力メニューで [ProductName] を選ぶか、Control+Space で切り替えます。",
       .aiTitle: "AI 変換",
       .aiDetail:
-        "辞書を用いた変換に加えて、この Mac の中の言語モデルで文全体を変換します。入力内容がネットワークに送信されることはありません。オンにするとモデル（%@）をダウンロードします。",
+        "辞書を用いた変換に加えて、この Mac の中の言語モデルで文全体を変換します。入力内容がネットワークに送信されることはありません。オンにするとモデルをダウンロードします。",
       .enableAI: "AI 変換をオンにする",
       .later: "あとで",
       .done: "完了",
       .checking: "モデルを確認中…",
-      .downloading: "ダウンロード中… %1$@ / %2$@",
+      .downloading: "ダウンロード中…",
       .installing: "インストール中…",
       .preparing: "Neural Engine 用にモデルを準備中…（初回のみ、20 秒ほどかかります）",
       .enabled: "AI 変換をオンにしました。",
@@ -133,9 +133,6 @@
         aiState = .enabled
       }
     }
-
-    /// The download size of the default model, shown before it is known.
-    static let approximateDownload: Int64 = 283_000_000
 
     /// Installs the newest model (unless the installed one is current) and turns AI conversion on.
     public func enableAI() {
@@ -310,10 +307,7 @@
 
     var body: some View {
       VStack(alignment: .leading, spacing: 8) {
-        Text(
-          verbatim: String(
-            format: WelcomeStrings.text(.aiDetail),
-            WelcomeModel.approximateDownload.formatted(.byteCount(style: .file))))
+        Text(verbatim: WelcomeStrings.text(.aiDetail))
         switch model.aiState {
         case .off:
           EmptyView()
@@ -321,9 +315,7 @@
           WelcomeProgressRow(text: WelcomeStrings.text(.checking), fraction: nil)
         case .downloading(let received, let total):
           WelcomeProgressRow(
-            text: String(
-              format: WelcomeStrings.text(.downloading), received.formatted(.byteCount(style: .file)),
-              total.formatted(.byteCount(style: .file))),
+            text: WelcomeStrings.text(.downloading),
             fraction: Double(received) / Double(max(total, 1)))
         case .installing:
           WelcomeProgressRow(text: WelcomeStrings.text(.installing), fraction: nil)

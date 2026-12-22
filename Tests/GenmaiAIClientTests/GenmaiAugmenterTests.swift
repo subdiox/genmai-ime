@@ -48,13 +48,26 @@ struct GenmaiAugmenterTests {
     #expect(Set(texts).count == texts.count)
   }
 
+  @Test func dictionaryReloadDropsReadyResults() async throws {
+    let a = SharedAugmenter.augmenter
+    await a.waitUntilLoaded()
+    let reading = "あざみひら"
+    a.prepare(reading: reading, context: "")
+    await a.waitForPreparation(speculation: true)
+    #expect(a.readyResult(reading: reading, context: "", maxResults: 1) != nil)
+    a.invalidateDictionaryResults()
+    #expect(a.readyResult(reading: reading, context: "", maxResults: 1) == nil)
+  }
+
   @Test func preparedAndSpeculativeResultsEqualADirectConversion() async throws {
     let a = SharedAugmenter.augmenter
     await a.waitUntilLoaded()
     let reading = "だんせいせいねんしにおけるだんせいゆういのせいいしき、そしてじょせいのしてんからみたひょうげん"
     let context = "青年誌で描くことが多いが、"
     let converter = try await GenmaiConverter(directory: try #require(ModelPaths.modelDirectory))
-    let direct = try await converter.convert(reading, context: context).map(\.text)
+    let options = GenmaiOptions(beams: await converter.beamWidth)
+    let candidates = try await converter.convert(reading, context: context, options: options)
+    let direct = try await converter.rerank(candidates, context: context).map(\.text)
     // Typing: every prefix is prepared; the last one is converted speculatively after the pause.
     for n in stride(from: 4, through: reading.count, by: 4) {
       a.prepare(reading: String(reading.prefix(n)), context: context)
@@ -97,7 +110,9 @@ struct GenmaiAugmenterTests {
     let context = "連絡です。"
     let converter = try await GenmaiConverter(directory: try #require(ModelPaths.modelDirectory))
     let t0 = ContinuousClock.now
-    let direct = try await converter.convert(reading, context: context).map(\.text)
+    let options = GenmaiOptions(beams: await converter.beamWidth)
+    let candidates = try await converter.convert(reading, context: context, options: options)
+    let direct = try await converter.rerank(candidates, context: context).map(\.text)
     let single = ContinuousClock.now - t0
     let busy0 = GenmaiConverter.busyStats.seconds
     let u = Array(reading.unicodeScalars)

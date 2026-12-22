@@ -279,6 +279,18 @@ public struct GenmaiTokenizer: Sendable {
 
   /// `tokenizer.decode(ids, skip_special_tokens=True)`.
   public func decode(_ ids: [Int32]) -> String {
+    String(decoding: decodedBytes(ids), as: UTF8.self)
+  }
+
+  func tokenTrie() -> GenmaiTokenTrie {
+    var trie = GenmaiTokenTrie()
+    for id in idToToken.keys {
+      trie.insert(decodedBytes([id]), id: Int(id))
+    }
+    return trie
+  }
+
+  private func decodedBytes(_ ids: [Int32]) -> [UInt8] {
     var bytes: [UInt8] = []
     for id in ids where !specialIDs.contains(id) {
       guard let t = idToToken[id] else { continue }
@@ -290,7 +302,7 @@ public struct GenmaiTokenizer: Sendable {
         }
       }
     }
-    return String(decoding: bytes, as: UTF8.self)
+    return bytes
   }
 }
 

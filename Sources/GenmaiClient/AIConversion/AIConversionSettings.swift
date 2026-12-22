@@ -14,10 +14,11 @@ public struct AIConversionSettings: Codable, Equatable, Sendable {
   public var timeoutMilliseconds: Int
   /// Maximum number of AI candidates (the AI top-1 plus alternatives) added to a segment's candidate list.
   public var candidateCount: Int
+  /// Beam width for the speculative last chunk only. Idle refinement retains full width.
+  public var draftBeams: Int
   /// The directory of the selected model; nil = `defaultModelDirectory(for: modelSize)`.
   public var modelDirectory: String?
-  /// Which model to install (medium by default).
-  public var modelSize: AIModelSize
+  public var modelSize: AIModelSize { .default }
   /// Drops AI candidates that cannot be read as the input (`AIReadingChecker`). On by default; off only for
   /// evaluation.
   public var readingCheck: Bool
@@ -31,9 +32,11 @@ public struct AIConversionSettings: Codable, Equatable, Sendable {
   /// default: the log contains the typed text and its left context.
   public var debugLog: Bool
 
-  public static let defaultTimeoutMilliseconds = 300
+  public static let defaultTimeoutMilliseconds = 30
+  public static let defaultDraftBeams = 2
+  public static let draftBeamRange = 1...5
   public static let defaultCandidateCount = 5
-  public static let timeoutRange = 50...5000
+  public static let timeoutRange = 0...5000
   public static let candidateCountRange = 1...10
   public static let defaultDictionaryWeight = 0.2
   public static let dictionaryWeightRange = 0.0...2.0
@@ -42,15 +45,16 @@ public struct AIConversionSettings: Codable, Equatable, Sendable {
   public init(
     enabled: Bool = false, timeoutMilliseconds: Int = AIConversionSettings.defaultTimeoutMilliseconds,
     candidateCount: Int = AIConversionSettings.defaultCandidateCount, modelDirectory: String? = nil,
-    modelSize: AIModelSize = .default, readingCheck: Bool = true,
+    draftBeams: Int = AIConversionSettings.defaultDraftBeams,
+    readingCheck: Bool = true,
     dictionaryWeight: Double = AIConversionSettings.defaultDictionaryWeight,
     dictionaryProposalWeight: Double = AIConversionSettings.defaultDictionaryProposalWeight, debugLog: Bool = false
   ) {
     self.enabled = enabled
     self.timeoutMilliseconds = timeoutMilliseconds
     self.candidateCount = candidateCount
+    self.draftBeams = draftBeams
     self.modelDirectory = modelDirectory
-    self.modelSize = modelSize
     self.readingCheck = readingCheck
     self.dictionaryWeight = dictionaryWeight
     self.dictionaryProposalWeight = dictionaryProposalWeight
@@ -61,8 +65,8 @@ public struct AIConversionSettings: Codable, Equatable, Sendable {
     case enabled
     case timeoutMilliseconds = "timeout_ms"
     case candidateCount = "candidates"
+    case draftBeams = "draft_beams"
     case modelDirectory = "model_directory"
-    case modelSize = "model_size"
     case readingCheck = "reading_check"
     case dictionaryWeight = "dictionary_weight"
     case dictionaryProposalWeight = "dictionary_proposal_weight"
@@ -76,11 +80,15 @@ public struct AIConversionSettings: Codable, Equatable, Sendable {
     enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? enabled
     timeoutMilliseconds = try c.decodeIfPresent(Int.self, forKey: .timeoutMilliseconds) ?? timeoutMilliseconds
     candidateCount = try c.decodeIfPresent(Int.self, forKey: .candidateCount) ?? candidateCount
+    draftBeams = try c.decodeIfPresent(Int.self, forKey: .draftBeams) ?? draftBeams
     modelDirectory = try c.decodeIfPresent(String.self, forKey: .modelDirectory)
     if modelDirectory?.isEmpty == true {
       modelDirectory = nil
     }
-    modelSize = (try? c.decodeIfPresent(AIModelSize.self, forKey: .modelSize)) ?? modelSize
+    // Ignore the retired model_size preference and legacy explicit paths to the old model.
+    if let path = modelDirectory, URL(filePath: path).lastPathComponent == "genmai-310M" {
+      modelDirectory = nil
+    }
     readingCheck = try c.decodeIfPresent(Bool.self, forKey: .readingCheck) ?? readingCheck
     dictionaryWeight = try c.decodeIfPresent(Double.self, forKey: .dictionaryWeight) ?? dictionaryWeight
     dictionaryProposalWeight =
@@ -92,6 +100,7 @@ public struct AIConversionSettings: Codable, Equatable, Sendable {
   public var sanitized: AIConversionSettings {
     var s = self
     s.timeoutMilliseconds = min(max(s.timeoutMilliseconds, Self.timeoutRange.lowerBound), Self.timeoutRange.upperBound)
+    s.draftBeams = min(max(s.draftBeams, Self.draftBeamRange.lowerBound), Self.draftBeamRange.upperBound)
     s.candidateCount = min(
       max(s.candidateCount, Self.candidateCountRange.lowerBound), Self.candidateCountRange.upperBound)
     s.dictionaryWeight = min(
@@ -105,16 +114,13 @@ public struct AIConversionSettings: Codable, Equatable, Sendable {
 
   // MARK: - Model location
 
-  /// `<profile>/models` (`~/Library/Application Support/Genmai/models` on macOS; on iOS the profile is in the app
-  /// group, shared by the app, which downloads the models, and the keyboard extension): one directory per model,
-  /// written by the model installer (`AIModelInstaller`), so that both models can be installed and the unused one
-  /// removed.
+  /// Model storage in the user profile (shared app group on iOS).
   public static var modelsDirectory: URL {
     URL(filePath: SystemUtil.getUserProfileDirectory(), directoryHint: .isDirectory)
       .appending(path: "models", directoryHint: .isDirectory)
   }
 
-  /// `models/genmai-90M` / `models/genmai-310M`.
+  /// `models/genmai-90M`.
   public static func defaultModelDirectory(for size: AIModelSize) -> URL {
     modelsDirectory.appending(path: size.modelName, directoryHint: .isDirectory)
   }

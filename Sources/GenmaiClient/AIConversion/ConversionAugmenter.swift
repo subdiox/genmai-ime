@@ -50,21 +50,29 @@ public protocol ConversionAugmenter: AnyObject, Sendable {
   /// The dictionary's say in each result before it is stored or returned; nil: the model's candidates in its order
   /// (`AIConversionHook` sets one built on `AIDictionaryScorer`).
   func setDictionaryAdvice(_ advice: AIDictionaryAdvice?)
+  func invalidateDictionaryResults()
 }
 
 /// What the dictionary adds to an AI result.
 public struct AIDictionaryAdvice: Sendable {
-  /// Texts the model is to score and add to its candidates: (reading, the model's texts best first) → texts.
+  public var lattice: @Sendable (String) -> [[(end: Int, text: String)]]?
+  /// Surface forms on the best dictionary path, in reading order.
+  public var properNouns: @Sendable (String) -> [String]
+  /// Texts the model is to score and add to its candidates.
   public var propose: @Sendable (_ reading: String, _ texts: [String]) -> [String]
   /// Reorders the candidates: (texts, the model's log-probs, reading, the proposed texts) → texts.
   public var rerank:
     @Sendable (_ texts: [String], _ scores: [Double], _ reading: String, _ proposals: [String]) -> [String]
 
   public init(
+    lattice: @escaping @Sendable (String) -> [[(end: Int, text: String)]]? = { _ in nil },
+    properNouns: @escaping @Sendable (String) -> [String] = { _ in [] },
     propose: @escaping @Sendable (_ reading: String, _ texts: [String]) -> [String],
     rerank:
       @escaping @Sendable (_ texts: [String], _ scores: [Double], _ reading: String, _ proposals: [String]) -> [String]
   ) {
+    self.lattice = lattice
+    self.properNouns = properNouns
     self.propose = propose
     self.rerank = rerank
   }
@@ -84,5 +92,6 @@ public struct AIResultInfo: Equatable, Sendable {
 }
 
 extension ConversionAugmenter {
+  public func invalidateDictionaryResults() {}
   public var isReady: Bool { status == .ready }
 }

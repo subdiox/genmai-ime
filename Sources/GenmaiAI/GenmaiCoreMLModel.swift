@@ -57,6 +57,20 @@ public struct GenmaiCoreMLConfig: Sendable, Codable {
 public final class GenmaiCoreMLModel {
   public static let configFileName = "genmai_coreml.json"
 
+  let modelConfig: GenmaiConfig
+  var lattice: (@Sendable (String) -> [[(end: Int, text: String)]]?)?
+  private lazy var vocabulary = tokenizer.tokenTrie()
+  var properNouns: (@Sendable (String) -> [String])?
+
+  func dictionaryHint(_ reading: String) -> String {
+    guard modelConfig.promptFormat == "zenzlc-dict1", let properNouns else { return "" }
+    let hint = GenmaiPrompt.hint(properNouns(reading))
+    guard !hint.isEmpty,
+      GenmaiPrompt.ids(tokenizer, reading: reading, context: "", hint: hint).count <= config.promptSlots
+    else { return "" }
+    return hint
+  }
+
   public let config: GenmaiCoreMLConfig
   public let tokenizer: GenmaiTokenizer
   /// Seconds spent loading (compiling the package if needed, loading both functions).
@@ -121,17 +135,19 @@ public final class GenmaiCoreMLModel {
     let modelConfig = try JSONDecoder().decode(
       GenmaiConfig.self, from: Data(contentsOf: directory.appending(path: "config.json")))
     return try GenmaiCoreMLModel(
-      config: config, tokenizer: tokenizer, vocabSize: modelConfig.vocabSize, prefill: prefill, decode: decode,
+      config: config, tokenizer: tokenizer, modelConfig: modelConfig, prefill: prefill, decode: decode,
       loadSeconds: Date().timeIntervalSince(start))
   }
 
   private init(
-    config: GenmaiCoreMLConfig, tokenizer: GenmaiTokenizer, vocabSize: Int, prefill: [MLModel], decode: [MLModel],
+    config: GenmaiCoreMLConfig, tokenizer: GenmaiTokenizer, modelConfig: GenmaiConfig, prefill: [MLModel],
+    decode: [MLModel],
     loadSeconds: Double
   ) throws {
     self.config = config
     self.tokenizer = tokenizer
-    self.vocabSize = vocabSize
+    self.modelConfig = modelConfig
+    self.vocabSize = modelConfig.vocabSize
     self.prefillModels = prefill
     self.decodeModels = decode
     self.states = decode.map { $0.makeState() }
@@ -321,9 +337,17 @@ public final class GenmaiCoreMLModel {
     let groupCount = contexts.count
     let maxNew = GenmaiSearch.maxNewTokens(reading)
     let minLen = Int(Double(reading.unicodeScalars.count) * minRatio)
-    let draftTokens = contexts.map { draft ? draftStore.tokens(for: $0, maxNew: maxNew) : [] }
+    let hint = dictionaryHint(reading)
+    let constraint =
+      modelConfig.promptFormat == "zenzlc-dict1"
+      ? lattice?(reading).map(GenmaiConstraint.init) : nil
+    try Task.checkCancellation()
+    let room = config.promptSlots - GenmaiPrompt.ids(tokenizer, reading: reading, context: "", hint: hint).count
+    let draftTokens = contexts.map {
+      draft && room > 0 ? draftStore.tokens(for: $0, maxNew: min(room + 2, maxNew)) : []
+    }
     let prompts = zip(contexts, draftTokens).map { context, d in
-      var ids = GenmaiPrompt.ids(tokenizer, reading: reading, context: context)
+      var ids = GenmaiPrompt.ids(tokenizer, reading: reading, context: context, hint: hint)
       // BOS + the prompt's tail, so that the prompt and its draft fit into the prompt slots
       let limit = config.promptSlots - d.count
       if ids.count > limit { ids = [ids[0]] + ids.suffix(limit - 1) }
@@ -331,6 +355,7 @@ public final class GenmaiCoreMLModel {
     }
 
     // Draft verification: the longest prefix accepted by every context starts all searches.
+    var draftStates = Array(repeating: [GenmaiConstraint.State([0])], count: groupCount)
     var start = 0
     var prefixScores = [Float](repeating: 0, count: groupCount)
     var firstLogProbs: [[Float]?] = Array(repeating: nil, count: groupCount)
@@ -344,6 +369,21 @@ public final class GenmaiCoreMLModel {
         try Task.checkCancellation()
       }
       start = sums.map { $0.count - 1 }.min() ?? 0
+      // A draft from a shorter reading can cease to be a legal prefix.
+      if let constraint {
+        for (g, tokens) in draftTokens.enumerated() {
+          var state: GenmaiConstraint.State = [0]
+          for i in 0..<start {
+            let choices = constraint.transitions(from: state, vocabulary: vocabulary, eos: Int(eos))
+            guard let next = choices[Int(tokens[i])] else {
+              start = i
+              break
+            }
+            state = next
+            draftStates[g].append(next)
+          }
+        }
+      }
       for g in 0..<groupCount {
         prefixScores[g] = sums[g][start]
         firstLogProbs[g] = rows[g][start]
@@ -363,7 +403,8 @@ public final class GenmaiCoreMLModel {
       let res = try search(
         prompt: prompts[g], accepted: Array(draftTokens[g].prefix(start)), firstLogProbs: firstLogProbs[g],
         prefixScore: prefixScores[g], beams: b, maxNew: maxNew, minLen: minLen, offset: offset, floor: floor,
-        draftContext: groupCount == 1 ? contexts[0] : nil)
+        draftContext: groupCount == 1 ? contexts[0] : nil, constraint: constraint,
+        initial: constraint == nil ? [] : draftStates[g][start])
       results.append(res)
       if let bound {
         collected += res.map { GenmaiCandidate(text: bound.prefixes[g] + $0.text, score: offset + $0.score) }
@@ -393,7 +434,8 @@ public final class GenmaiCoreMLModel {
   /// cancelled).
   private func search(
     prompt: [Int32], accepted: [Int32], firstLogProbs: [Float]?, prefixScore: Float, beams b: Int, maxNew: Int,
-    minLen: Int, offset: Double, floor: Double, draftContext: String?
+    minLen: Int, offset: Double, floor: Double, draftContext: String?, constraint: GenmaiConstraint?,
+    initial: GenmaiConstraint.State
   ) throws -> [GenmaiCandidate] {
     let rows = config.rows
     let steps = config.outputSteps
@@ -411,13 +453,21 @@ public final class GenmaiCoreMLModel {
 
     var toks = [Int32](repeating: 0, count: rows)
     var scores = [Float](repeating: -.infinity, count: rows)
-    for (i, t) in Self.topK(lp, b).enumerated() {
+    var positions = [GenmaiConstraint.State](repeating: [], count: rows)
+    let first = constraint?.transitions(from: initial, vocabulary: vocabulary, eos: Int(eos))
+    if let first {
+      for id in lp.indices where first[id] == nil { lp[id] = -.infinity }
+    }
+    for (i, t) in Self.topK(lp, b).enumerated() where lp[t].isFinite {
+      if let first { positions[i] = first[t] ?? [] }
       toks[i] = Int32(t)
       scores[i] = lp[t] + prefixScore
     }
     var seqs: [[Int32]] = toks.map { accepted + [$0] }
     var history: [[Int]] = Array(repeating: [], count: rows)  // output slots of each row's earlier tokens
-    var done: [(seq: [Int32], score: Float)] = (0..<b).compactMap { toks[$0] == eos ? (seqs[$0], scores[$0]) : nil }
+    var done: [(seq: [Int32], score: Float)] = (0..<b).compactMap {
+      toks[$0] == eos && scores[$0].isFinite ? (seqs[$0], scores[$0]) : nil
+    }
     defer {
       if let draftContext {
         draftStore.store(draftContext, GenmaiSearch.bestSequence(done: done, seqs: seqs, eos: eos))
@@ -440,14 +490,24 @@ public final class GenmaiCoreMLModel {
       let out = try decode(toks, position: prompt.count + i, step: step, smask: smask)
       let banEOS = i + 2 < minLen
       var best: [(score: Float, index: Int)] = []
+      var transitions = [[Int: GenmaiConstraint.State]](repeating: [:], count: rows)
       for r in live {
-        for v in 0..<vocabSize where !(banEOS && v == Int(eos)) {
+        func consider(_ v: Int) {
+          if banEOS && v == Int(eos) { return }
           let s = scores[r] + out[r * vocabSize + v]
           if best.count < b || s > best[best.count - 1].score {
             let at = best.firstIndex { s > $0.score } ?? best.count
             best.insert((s, r * vocabSize + v), at: at)
             if best.count > b { best.removeLast() }
           }
+        }
+        if let constraint {
+          let choices = constraint.transitions(from: positions[r], vocabulary: vocabulary, eos: Int(eos))
+          transitions[r] = choices
+          // Preserve the unconstrained search's token-id tie break.
+          for v in choices.keys.sorted() where v >= 0 && v < vocabSize { consider(v) }
+        } else {
+          for v in 0..<vocabSize { consider(v) }
         }
       }
       var newToks = [Int32](repeating: 0, count: rows)
@@ -457,6 +517,7 @@ public final class GenmaiCoreMLModel {
       for (j, c) in best.enumerated() {
         let src = c.index / vocabSize
         newToks[j] = Int32(c.index % vocabSize)
+        if constraint != nil { positions[j] = transitions[src][Int(newToks[j])] ?? [] }
         newScores[j] = c.score
         newSeqs[j] = seqs[src] + [newToks[j]]
         newHistory[j] = history[src] + [base + src]
@@ -465,6 +526,10 @@ public final class GenmaiCoreMLModel {
       for j in 0..<b where toks[j] == eos && scores[j].isFinite {
         done.append((seqs[j], scores[j]))
       }
+    }
+    // At the step limit a live beam may still be inside a word or a UTF-8 scalar.
+    if let constraint {
+      for r in 0..<b where !positions[r].contains(constraint.end) { scores[r] = -.infinity }
     }
     return GenmaiSearch.candidates(
       done: done, seqs: seqs, scores: scores, beams: b, eos: eos, tokenizer: tokenizer)

@@ -1,8 +1,8 @@
 // genmai-cli: model installation, conversion, evaluation and diagnostics for GenmaiAI.
 //
-//   genmai-cli install [--size small|medium] [--tag vX.Y.Z] [destination dir]
+//   genmai-cli install [--tag vX.Y.Z] [destination dir]
 //       downloads the newest model release this IME can run (or the given tag) from Hugging Face and installs it
-//       like the config dialog does (default: medium, into the IME's model directory)
+//       like the config dialog does (default: into the IME's model directory)
 //   genmai-cli convert [--model DIR] [--context TEXT] [--beams N] <reading>...
 //   genmai-cli eval [--model DIR] --tag TAG [--beams 5] [--incremental] [--out-dir DIR] <eval set>...
 //       eval sets: anco-format .json (query / answer / left_context) or ime_v1 .jsonl (reading / positives /
@@ -183,9 +183,8 @@ func prefix(_ s: String, _ n: Int) -> String {
 switch command {
 case "install":
   let tag = option("--tag")
-  guard let size = AIModelSize(rawValue: option("--size") ?? AIModelSize.default.rawValue) else {
-    fail("--size must be one of \(AIModelSize.allCases.map(\.rawValue).joined(separator: ", "))")
-  }
+  guard option("--size") == nil else { fail("The model is selected automatically. Omit --size.") }
+  let size = AIModelSize.default
   let release: GenmaiModelRelease
   do {
     if let tag {
@@ -198,7 +197,7 @@ case "install":
   }
   let dst = args.first.map { URL(filePath: $0) } ?? AIConversionSettings.defaultModelDirectory(for: size)
   print(
-    "installing \(size.modelName) \(release.info.version) (\(release.info.repository)@\(release.info.revision))"
+    "installing Genmai \(release.info.version)"
       + " into \(dst.path)")
   let last = Mutex<String>("")
   do {
@@ -234,7 +233,8 @@ case "convert":
   let c = await loadConverter()
   for reading in args {
     let t = Date()
-    let r = try await c.convert(reading, context: ctx, options: GenmaiOptions(beams: beams))
+    let raw = try await c.convert(reading, context: ctx, options: GenmaiOptions(beams: beams))
+    let r = try await c.rerank(raw, context: ctx)
     print(String(format: "%@  (%.0f ms)", reading, Date().timeIntervalSince(t) * 1000))
     for x in r { print(String(format: "  %8.3f  %@", x.score, x.text)) }
   }
@@ -375,7 +375,13 @@ case "propose":
     fail("cannot load \(dataPath): \(error)")
   }
   let c = await loadConverter()
-  let chunk = GenmaiOptions().chunk
+  if weight > 0 {
+    await c.setDictionary(
+      properNouns: { scorer.bestPath($0)?.properNouns.map(\.surface) ?? [] },
+      lattice: { scorer.lattice($0) })
+  }
+  let options = GenmaiOptions(beams: await c.beamWidth)
+  let chunk = options.chunk
   func advice(_ proposalWeight: Double?) -> AIDictionaryAdvice {
     AIDictionaryAdvice(
       propose: { reading, texts in proposalWeight == nil ? [] : scorer.propose(reading: reading, texts: texts) },
@@ -390,7 +396,7 @@ case "propose":
       var inPool = 0  // the answer among the candidates and proposals (the best any reranking can do)
       let items = try loadSet(arg)
       for x in items {
-        let candidates = try await c.convert(x.query, context: x.context)
+        let candidates = try await c.convert(x.query, context: x.context, options: options)
         if (candidates.map(\.text) + scorer.propose(reading: x.query, texts: candidates.map(\.text))).contains(
           where: x.answers.contains)
         {
@@ -408,7 +414,7 @@ case "propose":
       print(line)
       continue
     }
-    let candidates = try await c.convert(arg)
+    let candidates = try await c.convert(arg, options: options)
     let proposals = scorer.propose(reading: arg, texts: candidates.map(\.text))
     let top = try await GenmaiAugmenter.advise(
       candidates, reading: arg, context: "", chunk: chunk, advice: advice(proposalWeights.first), converter: c

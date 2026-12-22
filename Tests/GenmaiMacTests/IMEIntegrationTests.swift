@@ -57,7 +57,7 @@ final class IMEFixture {
   private(set) var committed: [String] = []
   private var lastInsertCount = 0
 
-  init() throws {
+  init(selectedInputMode: @escaping @MainActor () -> String? = { nil }) throws {
     backend = SessionHandlerBackend()
     try #require(backend.isAvailable, "the OSS engine failed to load: \(String(describing: backend.loadError))")
     client = InProcessClient.make(backend: backend)
@@ -65,7 +65,8 @@ final class IMEFixture {
     let textClient = self.textClient
     controller = GenmaiInputController(
       genmaiClient: client, renderer: renderer, currentClient: { textClient }, toolLauncher: toolLauncher,
-      urlOpener: { _ in }, selectionRangeFallback: { NSRange(location: NSNotFound, length: 0) },
+      selectedInputMode: selectedInputMode, urlOpener: { _ in },
+      selectionRangeFallback: { NSRange(location: NSNotFound, length: 0) },
       now: { 0 }, frontmostWindow: { nil })
     controller.activateServer(textClient)
     // The user selects "Hiragana" in the input menu.
@@ -128,6 +129,27 @@ final class IMEFixture {
 @MainActor
 @Suite(.serialized, .enabled(if: ossDataAvailable, "Data/genmai.data is missing (run Tools/build_oracle.sh)"))
 struct IMEIntegrationTests {
+  @Test func returnFromABCWithoutModeNotification() async throws {
+    try await withIMEEnvironment {
+      final class Selection { var mode: String? }
+      let selection = Selection()
+      let ime = try IMEFixture(selectedInputMode: { selection.mode })
+      for _ in 0..<3 {
+        selection.mode = nil  // ABC is not a Genmai mode.
+        ime.controller.setValue(kRomanModeId, client: ime.textClient)
+        #expect(!ime.press(kVK_ANSI_A, "a"))
+        ime.controller.deactivateServer(ime.textClient)
+        selection.mode = kHiraganaModeId
+        ime.controller.activateServer(ime.textClient)
+        // No setValue for Hiragana: switching sources can omit it.
+        #expect(ime.type("ai").allSatisfy { $0 })
+        #expect(ime.marked == "あい")
+        #expect(ime.enter())
+        #expect(ime.committed.last == "あい")
+      }
+    }
+  }
+
   @Test func convertAndCommitSentence() async throws {
     try await withIMEEnvironment {
       let ime = try IMEFixture()

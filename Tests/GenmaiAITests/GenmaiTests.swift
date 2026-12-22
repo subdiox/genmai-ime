@@ -10,11 +10,7 @@ enum GenmaiTestPaths {
     .deletingLastPathComponent()
   static let modelDirectory: URL = {
     if let e = ProcessInfo.processInfo.environment["GENMAI_MODEL_DIR"] { return URL(filePath: e) }
-    // the IME's model directories (AIConversionSettings.defaultModelDirectory(for:)), medium first
-    let models = URL.applicationSupportDirectory.appending(path: "Genmai/models", directoryHint: .isDirectory)
-    let installed = ["genmai-310M", "genmai-90M"].map { models.appending(path: $0, directoryHint: .isDirectory) }
-    return installed.first { FileManager.default.fileExists(atPath: $0.appending(path: "genmai_coreml.json").path) }
-      ?? installed[0]
+    return URL.applicationSupportDirectory.appending(path: "Genmai/models/genmai-90M", directoryHint: .isDirectory)
   }()
   static let fixtures = repoRoot.appending(path: "Tests/Fixtures/genmai/tokenizer_fixtures.json")
   static var tokenizerAvailable: Bool {
@@ -55,6 +51,19 @@ struct TokenizerFixtures: Decodable {
 }
 
 @Suite struct GenmaiPromptTests {
+  @Test func dictionaryPrompt() {
+    let hint = GenmaiPrompt.hint(["山", "あいう", "ABC", "莇平", "アイヌ"])
+    #expect(
+      GenmaiPrompt.text(reading: "あざみひら", context: "地名", hint: hint)
+        == "\u{EE02}地名\u{EE00}アザミヒラ\u{EE08}莇平\u{EE09}アイヌ\u{EE01}")
+    let full = String(repeating: "京", count: 64)
+    #expect(GenmaiPrompt.hint([full, "東京"]) == "\u{EE08}" + full)
+    #expect(GenmaiPrompt.hint([full + "都", "東京"]).isEmpty)
+    #expect(
+      GenmaiPrompt.text(reading: "きょう", context: "", hint: GenmaiPrompt.hint([]))
+        == "\u{EE00}キョウ\u{EE01}")
+  }
+
   @Test func katakana() {
     #expect(GenmaiPrompt.katakana("きょうはゔゕゖ、カナABCー") == "キョウハヴヵヶ、カナABCー")
     #expect(GenmaiPrompt.katakana("ゝゞ") == "ゝゞ")

@@ -17,7 +17,7 @@ import Testing
   }
 
   nonisolated static let release = GenmaiModelRelease(
-    info: GenmaiModelInfo(version: "0.1.0", repository: "subdiox/genmai-310M", revision: "v0.1.0"),
+    info: GenmaiModelInfo(version: "0.1.0", repository: "subdiox/genmai-90M", revision: "v0.1.0"),
     files: [
       .init(name: "config.json", size: 10, checksum: .gitBlob("00")),
       .init(name: "tokenizer.json", size: 20, checksum: .gitBlob("00")),
@@ -31,7 +31,7 @@ import Testing
     let model = WelcomeModel(client: client, settingsURL: dir.settings)
     #expect(model.aiState == .off)
     model.releaseFetcher = { size in
-      #expect(size == .medium)
+      #expect(size == .small)
       return Self.release
     }
     model.installer = { release, directory, progress in

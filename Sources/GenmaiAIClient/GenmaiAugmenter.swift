@@ -22,6 +22,8 @@ public final class GenmaiAugmenter: ConversionAugmenter {
     /// `AIModelStatus.identity` of the loaded weights: a model replaced by the installer is loaded again.
     var modelIdentity: String?
     var options = GenmaiOptions()
+    var draftBeams = AIConversionSettings.defaultDraftBeams
+    var dictionaryUpdate: Task<Void, Never>?
     var generation = 0
     var loadTask: Task<Void, Never>?
     /// Pre-conversion of the finished chunks of the composition.
@@ -114,7 +116,9 @@ public final class GenmaiAugmenter: ConversionAugmenter {
   public func configure(_ settings: AIConversionSettings) {
     let directory = settings.resolvedModelDirectory
     let identity = AIModelStatus.identity(directory)
-    let options = GenmaiOptions(beams: max(5, settings.candidateCount))
+    // The model supplies the exact beam width. Candidate count limits display only.
+    let options = GenmaiOptions()
+    let draftBeams = settings.sanitized.draftBeams
     let core = self.core
     state.withLock { s in
       if !settings.enabled {
@@ -128,6 +132,13 @@ public final class GenmaiAugmenter: ConversionAugmenter {
         s.modelIdentity = nil
         Task.detached { await core.unload() }
         return
+      }
+      if s.draftBeams != draftBeams {
+        s.draftBeams = draftBeams
+        if s.status == .ready {
+          s.generation += 1
+          s.cancelAll()
+        }
       }
       if s.directory == directory, s.modelIdentity == identity, s.options == options,
         s.status == .ready || s.status == .loading
@@ -187,6 +198,7 @@ public final class GenmaiAugmenter: ConversionAugmenter {
   @discardableResult
   private func startSpeculation(_ s: inout State, reading: String, context: String) -> Task<[String]?, Never>? {
     let core = self.core
+    let update = s.dictionaryUpdate
     // chunk pre-conversion
     let groups = Array(GenmaiSearch.split(reading, chunk: s.options.chunk).dropLast())
     if let p = s.prepare, p.context == context, groups.starts(with: p.groups) {
@@ -195,6 +207,7 @@ public final class GenmaiAugmenter: ConversionAugmenter {
         s.prepare = Preparation(
           context: context, groups: groups,
           task: Task.detached {
+            await update?.value
             await previous.value
             guard !Task.isCancelled else { return }
             _ = try? await core.prepare(reading: reading, context: context)
@@ -206,6 +219,7 @@ public final class GenmaiAugmenter: ConversionAugmenter {
       s.prepare = Preparation(
         context: context, groups: groups,
         task: Task.detached {
+          await update?.value
           await previous?.value
           guard !Task.isCancelled else { return }
           _ = try? await core.prepare(reading: reading, context: context)
@@ -221,6 +235,7 @@ public final class GenmaiAugmenter: ConversionAugmenter {
     if let sp = s.speculation, sp.reading == reading, sp.context == context {
       return sp.task
     }
+    let draftBeams = s.draftBeams
     let previous = s.speculation
     previous?.cancel()
     let chunks = s.prepare?.task
@@ -245,7 +260,7 @@ public final class GenmaiAugmenter: ConversionAugmenter {
       let start = ContinuousClock.now
       guard
         let texts = try? await core.convert(
-          reading: reading, context: context, maxResults: GenmaiAugmenter.speculationResults, draft: true)
+          reading: reading, context: context, maxResults: GenmaiAugmenter.speculationResults, draftBeams: draftBeams)
       else { return nil }
       store(texts, ContinuousClock.now - start, false)
       return texts
@@ -256,7 +271,7 @@ public final class GenmaiAugmenter: ConversionAugmenter {
       do { try await Task.sleep(for: GenmaiAugmenter.refineDelay) } catch { return }
       let start = ContinuousClock.now
       if let texts = try? await core.convert(
-        reading: reading, context: context, maxResults: GenmaiAugmenter.speculationResults, draft: false)
+        reading: reading, context: context, maxResults: GenmaiAugmenter.speculationResults)
       {
         store(texts, ContinuousClock.now - start, true)
       }
@@ -314,8 +329,26 @@ public final class GenmaiAugmenter: ConversionAugmenter {
   }
 
   public func setDictionaryAdvice(_ advice: AIDictionaryAdvice?) {
+    updateDictionary { core in await core.setDictionaryAdvice(advice) }
+  }
+
+  public func invalidateDictionaryResults() {
+    updateDictionary { core in await core.invalidateDictionaryResults() }
+  }
+
+  private func updateDictionary(_ change: @escaping @Sendable (Core) async -> Void) {
     let core = self.core
-    Task.detached { await core.setDictionaryAdvice(advice) }
+    state.withLock { s in
+      let previous = s.dictionaryUpdate
+      s.dictionaryUpdate = Task.detached {
+        await previous?.value
+        await change(core)
+      }
+      if s.status == .ready {
+        s.generation += 1
+        s.cancelAll()
+      }
+    }
   }
 
   public func convert(reading: String, context: String, maxResults: Int) async throws -> [String] {
@@ -375,8 +408,12 @@ public final class GenmaiAugmenter: ConversionAugmenter {
       try Task.checkCancellation()
       await c.warmup()
       try Task.checkCancellation()
+      let width = await c.beamWidth
+      try Task.checkCancellation()
       converter = c
       self.options = options
+      self.options.beams = width
+      await c.setDictionary(properNouns: advice?.properNouns, lattice: advice?.lattice)
     }
 
     func unload() {
@@ -405,24 +442,37 @@ public final class GenmaiAugmenter: ConversionAugmenter {
       try await incremental(context).update(reading)
     }
 
-    func convert(reading: String, context: String, maxResults: Int, draft: Bool = false) async throws -> [String] {
-      var fast = options
-      fast.draft = true
-      let candidates = try await incremental(context).convert(reading, lastGroup: draft ? fast : nil)
+    func convert(reading: String, context: String, maxResults: Int, draftBeams: Int? = nil) async throws -> [String] {
+      let lastGroup = draftBeams.map { width in
+        var fast = options
+        fast.draft = true
+        fast.beams = width
+        return fast
+      }
+      let candidates = try await incremental(context).convert(reading, lastGroup: lastGroup)
       var seen = Set<String>()
       let unique = candidates.filter { !$0.text.isEmpty && seen.insert($0.text).inserted }
       var texts = unique.map(\.text)
       if let advice, let converter {
         texts = try await GenmaiAugmenter.advise(
-          unique, reading: reading, context: context, chunk: options.chunk, advice: advice, converter: converter)
+          unique, reading: reading, context: context, chunk: options.chunk, advice: advice, converter: converter,
+          exact: draftBeams == nil)
+      } else if draftBeams == nil, let converter {
+        texts = try await converter.rerank(unique, context: context).map(\.text)
       }
       return Array(texts.prefix(maxResults))
     }
 
     private var advice: AIDictionaryAdvice?
 
-    func setDictionaryAdvice(_ advice: AIDictionaryAdvice?) {
+    func setDictionaryAdvice(_ advice: AIDictionaryAdvice?) async {
       self.advice = advice
+      await invalidateDictionaryResults()
+    }
+
+    func invalidateDictionaryResults() async {
+      incrementals = []
+      await converter?.setDictionary(properNouns: advice?.properNouns, lattice: advice?.lattice)
     }
   }
 }
@@ -435,7 +485,7 @@ extension GenmaiAugmenter {
   /// with the proposals for the second round (skipped if they do not fit into the prompt).
   public static func advise(
     _ candidates: [GenmaiCandidate], reading: String, context: String, chunk: Int, advice: AIDictionaryAdvice,
-    converter: GenmaiConverter
+    converter: GenmaiConverter, exact: Bool = true
   ) async throws -> [String] {
     var texts = candidates.map(\.text)
     var scores = candidates.map(\.score)
@@ -448,7 +498,17 @@ extension GenmaiAugmenter {
           scores.append(score)
         }
       }
+      if exact {
+        let pool = zip(texts, scores).map { GenmaiCandidate(text: $0, score: $1) }
+        let ranked = try await converter.rerank(pool, context: context, includeProposals: true)
+        return advice.rerank(ranked.map(\.text), ranked.map(\.score), reading, proposals)
+      }
       return advice.rerank(texts, scores, reading, proposals)
+    }
+    if exact {
+      let ranked = try await converter.rerank(candidates, context: context)
+      texts = ranked.map(\.text)
+      scores = ranked.map(\.score)
     }
     let first = advice.rerank(texts, scores, reading, [])
     guard let winner = first.first, !proposals.isEmpty else { return first }

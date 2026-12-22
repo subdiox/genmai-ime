@@ -81,6 +81,10 @@ struct AIDictionaryScorerTests {
     let scorer = try AIDictionaryScorer(
       dataManager: OssDataManager.create(), userDictionary: OneWordDictionary(word))
     let reading = "ぽにょまるさんがきた"
+    let lattice = scorer.lattice(reading)
+    #expect(lattice[0].contains { $0.end == word.key.count && $0.text == word.value })
+    #expect(lattice[0].contains { $0.end == 1 && $0.text == "ポ" })
+    #expect(lattice[0].contains { $0.end == 1 && $0.text == "ぽ" })
     let path = try #require(scorer.bestPath(reading))
     #expect(path.text.hasPrefix("穂仁与丸"))
     #expect(path.properNouns.contains { $0.surface == "穂仁与丸" && $0.user })

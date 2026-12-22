@@ -28,9 +28,14 @@ import Testing
     #expect(!model.hasPendingChanges)
 
     model.aiValues.enabled = true
+    model.aiValues.timeoutMilliseconds = 0
+    model.aiValues.draftBeams = 3
     #expect(model.hasPendingChanges)
     model.apply()
-    #expect(AIConversionSettings.load(from: dir.settings).enabled)
+    let saved = AIConversionSettings.load(from: dir.settings)
+    #expect(saved.enabled)
+    #expect(saved.timeoutMilliseconds == 0)
+    #expect(saved.draftBeams == 3)
     // SET_CONFIG is still sent: that is what makes the IME reload (and re-read the AI settings).
     #expect(client.setConfigCalls.count == 1)
   }
@@ -68,7 +73,7 @@ import Testing
     model.aiValues.modelDirectory = dir.url.path
     #expect(!model.aiModelStatus().isFound)
     #expect(AIStrings.modelStatus(model.aiModelStatus(), language: .english) == "No model is installed.")
-    #expect(AIStrings.rowStatus(model.aiModelStatus(), diskSize: nil, language: .english) == "Not installed")
+    #expect(AIStrings.rowStatus(model.aiModelStatus(), language: .english) == "Not installed")
     try Self.makeModel(in: dir.url)
     model.refreshAIModelStatus()
     #expect(model.aiModelStatus().isFound)
@@ -79,16 +84,14 @@ import Testing
     model.refreshAIModelStatus()
     // The folder is not shown: it is managed by the installer.
     #expect(
-      AIStrings.modelStatus(model.aiModelStatus(), language: .japanese) == "genmai-310M 0.2.0 がインストールされています。")
-    #expect(model.aiModelDiskSizes[.medium] != nil)
+      AIStrings.modelStatus(model.aiModelStatus(), language: .japanese) == "バージョン 0.2.0 がインストールされています。")
     #expect(
-      AIStrings.rowStatus(model.aiModelStatus(), diskSize: 283_000_000, language: .english)
-        == "Version 0.2.0 installed (283 MB on disk)")
-    #expect(AIStrings.rowTitle(.small, language: .japanese) == "Small（genmai-90M）")
+      AIStrings.rowStatus(model.aiModelStatus(), language: .english)
+        == "Version 0.2.0 installed")
   }
 
   nonisolated static let release = GenmaiModelRelease(
-    info: GenmaiModelInfo(version: "0.2.0", repository: "subdiox/genmai-310M", revision: "v0.2.0"),
+    info: GenmaiModelInfo(version: "0.2.0", repository: "subdiox/genmai-90M", revision: "v0.2.0"),
     files: [
       .init(name: "config.json", size: 10, checksum: .gitBlob("00")),
       .init(name: "tokenizer.json", size: 20, checksum: .gitBlob("00")),
@@ -101,34 +104,31 @@ import Testing
   @Test func looksUpTheLatestReleases() async {
     let dir = TempDir()
     let model = ConfigDialogModel(client: ConfigDialogMockClient(), aiSettingsURL: dir.settings)
-    #expect(model.aiModelLatest[.medium] == nil)
+    #expect(model.aiModelLatest[.small] == nil)
     model.aiModelReleaseFetcher = { _ in throw AIModelInstallError.download("release list", status: 503) }
     await model.checkLatestAIModels()
-    #expect(model.aiModelLatest[.medium] == .failed("downloading release list failed (HTTP 503)"))
-    model.installAIModel(.medium)  // nothing to install
+    #expect(model.aiModelLatest[.small] == .failed("downloading release list failed (HTTP 503)"))
+    model.installAIModel(.small)  // nothing to install
     #expect(model.aiModelInstall == .idle)
-    model.aiModelReleaseFetcher = { $0 == .small ? Self.smallRelease : Self.release }
+    model.aiModelReleaseFetcher = { _ in Self.release }
     await model.checkLatestAIModels()
-    #expect(model.aiModelLatest[.medium] == .available(Self.release))
-    #expect(model.aiModelLatest[.small] == .available(Self.smallRelease))
+    #expect(model.aiModelLatest[.small] == .available(Self.release))
     // not looked up again unless forced
     model.aiModelReleaseFetcher = { _ in throw CancellationError() }
     await model.checkLatestAIModels()
-    #expect(model.aiModelLatest[.medium] == .available(Self.release))
-    await model.checkLatestAIModel(.medium, force: true)
-    #expect(model.aiModelLatest[.medium] != .available(Self.release))
-    #expect(model.aiModelLatest[.small] == .available(Self.smallRelease))
+    #expect(model.aiModelLatest[.small] == .available(Self.release))
+    await model.checkLatestAIModel(.small, force: true)
+    #expect(model.aiModelLatest[.small] != .available(Self.release))
   }
 
-  /// Both models can be installed; each has its own directory (only the overridden one is written here).
   @Test func installsEachModelIntoItsDirectoryAndTellsTheIMEToReload() async throws {
     let dir = TempDir()
     let client = ConfigDialogMockClient()
     let model = ConfigDialogModel(client: client, aiSettingsURL: dir.settings)
-    model.aiValues.modelDirectory = dir.url.appending(path: "medium").path
-    model.aiModelReleaseFetcher = { $0 == .small ? Self.smallRelease : Self.release }
+    model.aiValues.modelDirectory = dir.url.appending(path: "model").path
+    model.aiModelReleaseFetcher = { _ in Self.release }
     await model.checkLatestAIModels()
-    #expect(model.aiModelStatus(.medium).needsInstall(Self.release))
+    #expect(model.aiModelStatus(.small).needsInstall(Self.release))
     let installed = Mutex<[URL]>([])
     model.aiModelInstaller = { release, directory, progress in
       progress(.downloading(received: 500, total: 1000))
@@ -137,20 +137,18 @@ import Testing
       try Self.makeModel(in: directory, info: release.info)
       installed.withLock { $0.append(directory) }
     }
-    model.installAIModel(.medium)
+    model.installAIModel(.small)
     #expect(model.aiModelInstall.isRunning)
-    #expect(model.aiModelInstallSize == .medium)
+    #expect(model.aiModelInstallSize == .small)
     model.installAIModel(.small)  // one at a time
     while model.aiModelInstall.isRunning { await Task.yield() }
     #expect(model.aiModelInstall == .idle)
-    #expect(model.aiModelStatus(.medium) == .found(model.aiValues.resolvedModelDirectory, info: Self.release.info))
-    #expect(!model.aiModelStatus(.medium).needsInstall(Self.release))
-    #expect(!model.aiModelStatus(.small).isFound)
+    #expect(model.aiModelStatus(.small) == .found(model.aiValues.resolvedModelDirectory, info: Self.release.info))
+    #expect(!model.aiModelStatus(.small).needsInstall(Self.release))
     #expect(client.reloadCount == 1)
-    // the small model (not overridden) would go into its own directory
-    #expect(installed.withLock { $0 } == [dir.url.appending(path: "medium", directoryHint: .isDirectory)])
+    #expect(installed.withLock { $0 } == [dir.url.appending(path: "model", directoryHint: .isDirectory)])
     #expect(AIConversionSettings().modelDirectory(for: .small).lastPathComponent == "genmai-90M")
-    #expect(AIStrings.releaseText(.download, Self.smallRelease, language: .english) == "Download genmai-90M 0.1.1")
+    #expect(AIStrings.releaseText(.download, Self.smallRelease, language: .english) == "Download")
     #expect(AIStrings.installPhase(.preparing, language: .japanese).hasPrefix("Neural Engine 用に"))
   }
 
@@ -160,15 +158,15 @@ import Testing
     let model = ConfigDialogModel(client: client, aiSettingsURL: dir.settings)
     model.aiValues.modelDirectory = dir.url.path
     model.aiModelReleaseFetcher = { _ in Self.release }
-    await model.checkLatestAIModel(.medium)
+    await model.checkLatestAIModel(.small)
     model.aiModelInstaller = { _, _, _ in throw AIModelInstallError.download("model-coreml.zip", status: 404) }
-    model.installAIModel(.medium)
+    model.installAIModel(.small)
     while model.aiModelInstall.isRunning { await Task.yield() }
     #expect(model.aiModelInstall == .failed("downloading model-coreml.zip failed (HTTP 404)"))
     #expect(client.reloadCount == 0)
 
     model.aiModelInstaller = { _, _, _ in try await Task.sleep(for: .seconds(60)) }
-    model.installAIModel(.medium)
+    model.installAIModel(.small)
     #expect(model.aiModelInstall.isRunning)
     model.cancelAIModelInstall()
     while model.aiModelInstall.isRunning { await Task.yield() }
@@ -188,11 +186,11 @@ import Testing
     model.refreshAIModelStatus()
     #expect(model.aiModelStatus().isFound)
 
-    model.removeAIModel(.medium)
+    model.removeAIModel(.small)
     #expect(model.pendingMessage?.kind == .question)
-    #expect(model.pendingMessage?.text.contains("genmai-310M") == true)
+    #expect(model.pendingMessage?.text == AIStrings.text(.removeConfirm))
     #expect(model.aiModelStatus().isFound)  // nothing happens before the answer
-    model.performRemoveAIModel(.medium)
+    model.performRemoveAIModel(.small)
     #expect(!model.aiModelStatus().isFound)
     #expect(client.reloadCount == 1)
     #expect(try FileManager.default.contentsOfDirectory(atPath: modelDir.path) == ["notes.txt"])
@@ -201,7 +199,7 @@ import Testing
     try FileManager.default.removeItem(at: modelDir.appending(path: "notes.txt"))
     try Self.makeModel(in: modelDir)
     model.refreshAIModelStatus()
-    model.performRemoveAIModel(.medium)
+    model.performRemoveAIModel(.small)
     #expect(!FileManager.default.fileExists(atPath: modelDir.path))
   }
 
@@ -209,17 +207,15 @@ import Testing
     let dir = TempDir()
     let model = ConfigDialogModel(client: ConfigDialogMockClient(), aiSettingsURL: dir.settings)
     model.aiValues.modelDirectory = dir.url.appending(path: "none").path
-    model.removeAIModel(.medium)
+    model.removeAIModel(.small)
     #expect(model.pendingMessage == nil)
   }
 
   @Test func installStrings() {
     let downloading = AIStrings.installPhase(.downloading(received: 0, total: 1_000_000_000), language: .english)
-    #expect(downloading.hasPrefix("Downloading… "))
+    #expect(downloading == "Downloading…")
     let note = AIStrings.downloadNote(Self.release, language: .japanese)
-    #expect(note.contains("subdiox/genmai-310M"))
-    #expect(AIStrings.sizeName(.small, language: .japanese) == "Small（genmai-90M、メモリ約 90 MB）")
-    #expect(AIStrings.sizeName(.medium, language: .english) == "Medium (genmai-310M, about 150 MB of memory)")
+    #expect(note.contains("Hugging Face") && !note.contains("90M") && !note.contains("MB"))
     #expect(AIStrings.modelStatus(.found(URL(filePath: "/x"), info: nil), language: .japanese).contains("不明"))
   }
 
@@ -233,6 +229,7 @@ import Testing
   }
 
   @Test func pickerItems() {
+    #expect(ConfigDialogModel.aiTimeoutItems.starts(with: [0, 15, 30, 50]))
     #expect(ConfigDialogModel.aiTimeoutItems.contains(AIConversionSettings.defaultTimeoutMilliseconds))
     #expect(ConfigDialogModel.aiCandidatePickerItems.map(\.0) == Array(AIConversionSettings.candidateCountRange))
   }

@@ -134,7 +134,16 @@ public final class AIConversionHook: Sendable {
 
   public func apply(_ settings: AIConversionSettings) {
     let s = settings.sanitized
-    state.withLock { $0.settings = s }
+    let previous = state.withLock { state in
+      let previous = state.settings
+      state.settings = s
+      return previous
+    }
+    if previous.dictionaryWeight != s.dictionaryWeight
+      || previous.dictionaryProposalWeight != s.dictionaryProposalWeight
+    {
+      augmenter.invalidateDictionaryResults()
+    }
     debugLog.configure(enabled: s.enabled && s.debugLog)
     augmenter.configure(s)
     startReadingCheckIfNeeded()
@@ -158,7 +167,10 @@ public final class AIConversionHook: Sendable {
   /// A commit was learned (Mozc's predictor adds it to the history in `finishConversion`): the learned words are
   /// copied again, so that a word converted now is proposed from the next conversion on.
   func didFinishConversion() {
-    readingCheck.withLock { $0.learnedWords }?.invalidate()
+    if let learned = readingCheck.withLock({ $0.learnedWords }) {
+      learned.invalidate()
+      augmenter.invalidateDictionaryResults()
+    }
   }
 
   /// The user dictionary or the history may have changed (engine reload, history cleared): the learned words are
@@ -167,6 +179,7 @@ public final class AIConversionHook: Sendable {
     let (scorer, learned) = readingCheck.withLock { ($0.scorer, $0.learnedWords) }
     learned?.invalidate()
     scorer?.clearCache()
+    augmenter.invalidateDictionaryResults()
   }
 
   private func startReadingCheckIfNeeded() {
@@ -199,6 +212,14 @@ public final class AIConversionHook: Sendable {
           // the weight is read at each conversion, so that a settings reload applies at once
           self.augmenter.setDictionaryAdvice(
             AIDictionaryAdvice(
+              lattice: { [weak self] reading in
+                guard let weight = self?.settings.dictionaryWeight, weight > 0 else { return nil }
+                return scorer.lattice(reading)
+              },
+              properNouns: { [weak self] reading in
+                guard let weight = self?.settings.dictionaryWeight, weight > 0 else { return [] }
+                return scorer.bestPath(reading)?.properNouns.map(\.surface) ?? []
+              },
               propose: { [weak self] reading, texts in
                 guard let weight = self?.settings.dictionaryWeight, weight > 0 else { return [] }
                 return scorer.propose(reading: reading, texts: texts)
@@ -619,17 +640,19 @@ public final class AIConversionHook: Sendable {
   public func conversionWait(for key: KeyEvent) -> Task<Void, Never>? {
     guard Self.isConversionKey(key), augmenter.isReady else { return nil }
     let request: (String, String, AIConversionSettings)? = state.withLock { s in
-      guard s.settings.enabled, let session = s.sessions[s.activeSession], !session.lastReading.isEmpty else {
-        return nil
-      }
+      // Zero means cache-only. Do not queue SPACE or later keys behind a racing timer.
+      guard s.settings.enabled, s.settings.timeoutMilliseconds > 0,
+        let session = s.sessions[s.activeSession], !session.lastReading.isEmpty
+      else { return nil }
       return (session.lastReading, Self.suffix(session.surrounding + session.committed), s.settings)
     }
     guard let (reading, context, settings) = request,
       augmenter.readyResult(reading: reading, context: context, maxResults: settings.candidateCount) == nil
     else { return nil }
     let augmenter = self.augmenter
+    let start = ContinuousClock.now
+    let deadline = start + settings.timeout
     return Task.detached { [weak self] in
-      let start = ContinuousClock.now
       // The first of: the result (or its error), the timeout. On timeout the conversion is cancelled but not
       // awaited (it stops at its next decode step; a long prefill cannot be interrupted).
       enum Event {
@@ -646,7 +669,7 @@ public final class AIConversionHook: Sendable {
         }
       }
       let timer = Task.detached {
-        try? await Task.sleep(for: settings.timeout)
+        try? await Task.sleep(until: deadline, clock: .continuous)
         sink.yield(.timeout)
       }
       var error: String?

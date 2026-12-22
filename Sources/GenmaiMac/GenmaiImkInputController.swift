@@ -9,6 +9,7 @@
 // actor isolation, so they assume main-actor isolation (in one helper, `onMain`).
 
 import AppKit
+import Carbon
 import GenmaiBase
 import GenmaiClient
 import GenmaiCore
@@ -222,6 +223,18 @@ open class GenmaiImkInputController: IMKInputController {
     onMain(inputClient) { this, inputClient in this.setUp(inputClient) }
   }
 
+  static func selectedInputMode(bundleID: String?) -> String? {
+    guard let bundleID, let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() else {
+      return nil
+    }
+    func property(_ key: CFString) -> String? {
+      guard let value = TISGetInputSourceProperty(source, key) else { return nil }
+      return Unmanaged<CFString>.fromOpaque(value).takeUnretainedValue() as String
+    }
+    guard property(kTISPropertyBundleID) == bundleID else { return nil }
+    return property(kTISPropertyInputModeID)
+  }
+
   private func setUp(_ inputClient: IMKTextInputClient?) {
     let environment = GenmaiIMEEnvironment.shared
     let core = GenmaiInputController(
@@ -229,6 +242,7 @@ open class GenmaiImkInputController: IMKInputController {
       renderer: environment.renderer,
       currentClient: { [weak self] in IMKTextInputClient(self?.client()) },
       toolLauncher: environment.toolLauncher,
+      selectedInputMode: { GenmaiImkInputController.selectedInputMode(bundleID: Bundle.main.bundleIdentifier) },
       markAttributes: { [weak self] style in
         let attributes = self?.mark(forStyle: Int(style), at: NSRange(location: NSNotFound, length: 0))
         return (attributes as? [NSAttributedString.Key: Any])

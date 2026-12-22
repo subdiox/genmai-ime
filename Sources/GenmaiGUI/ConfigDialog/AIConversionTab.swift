@@ -8,12 +8,12 @@ import SwiftUI
 /// English / Japanese strings of the AI tab (Mozc's Qt translations do not have them).
 public enum AIStrings {
   public enum Key: CaseIterable, Sendable {
-    case tab, sectionAI, enable, explanation, sectionSettings, timeout, candidates, sectionModel, modelInstalled,
+    case tab, sectionAI, enable, explanation, sectionSettings, timeout, candidates, draftBeams, sectionModel,
+      modelInstalled,
       modelInstalledUnknown, modelNotInstalled,
       modelUpToDate, download, update, downloadNote, downloading, verifying, installing, cancel, installFailed,
-      remove, removeConfirm, removeFailed, checkingLatest, latestFailed, retry, size, sizeSmall, sizeMedium,
-      sizeNote, checkAgain, saveFailed, milliseconds, preparing, inUse, rowInstalled, rowNotInstalled,
-      selectedMissing, smallTitle, mediumTitle
+      remove, removeConfirm, removeFailed, checkingLatest, latestFailed, retry,
+      checkAgain, saveFailed, milliseconds, preparing, rowInstalled, rowNotInstalled
   }
 
   static let english: [Key: String] = [
@@ -25,21 +25,16 @@ public enum AIStrings {
     .sectionSettings: "Settings",
     .timeout: "Maximum wait at the conversion key",
     .candidates: "Number of AI candidates",
+    .draftBeams: "Beam width while typing (lower is faster)",
     .sectionModel: "Model",
-    .modelInstalled: "%@ %@ is installed.",
+    .modelInstalled: "Version %@ is installed.",
     .modelInstalledUnknown: "A model is installed (version unknown).",
     .modelNotInstalled: "No model is installed.",
-    .size: "Model to use",
-    .sizeSmall: "Small (%@, about %d MB of memory)",
-    .sizeMedium: "Medium (%@, about %d MB of memory)",
-    .sizeNote:
-      "The medium model converts more accurately. The small model needs less memory and converts faster. The memory is what AI conversion adds to the input method while converting.",
-    .modelUpToDate: "%@ %@ is the latest version.",
-    .download: "Download %@ %@",
-    .update: "Update to %@ %@",
-    .downloadNote:
-      "Downloads %@ from Hugging Face (%@) and installs it into the model folder. Only the model is downloaded; your input is never sent.",
-    .downloading: "Downloading… %@ of %@",
+    .modelUpToDate: "Version %@ is up to date.",
+    .download: "Download",
+    .update: "Update",
+    .downloadNote: "Downloads the model from Hugging Face. Your input stays on this device.",
+    .downloading: "Downloading…",
     .verifying: "Verifying the download…",
     .installing: "Installing…",
     .preparing: "Preparing the model for the Neural Engine… (first time only, about 20 seconds)",
@@ -49,14 +44,9 @@ public enum AIStrings {
     .latestFailed: "Could not check for the latest model: %@",
     .retry: "Retry",
     .remove: "Remove…",
-    .removeConfirm:
-      "Remove %@ (%@ on disk)? If it is the model in use, AI conversion stops working until you download a model again (the settings are kept).",
-    .inUse: "In use",
-    .rowInstalled: "Version %@ installed (%@ on disk)",
+    .removeConfirm: "Remove the AI model? AI conversion will be unavailable until you download it again.",
+    .rowInstalled: "Version %@ installed",
     .rowNotInstalled: "Not installed",
-    .selectedMissing: "The model in use is not installed. Download it below.",
-    .smallTitle: "Small (%@)",
-    .mediumTitle: "Medium (%@)",
     .removeFailed: "Could not remove the model: %@",
     .checkAgain: "Check again",
     .saveFailed: "Failed to save the AI conversion settings.",
@@ -72,20 +62,16 @@ public enum AIStrings {
     .sectionSettings: "設定",
     .timeout: "変換キーでの最大待ち時間",
     .candidates: "AI 候補の数",
+    .draftBeams: "入力中の探索幅（小さいほど速度優先）",
     .sectionModel: "モデル",
-    .modelInstalled: "%1$@ %2$@ がインストールされています。",
+    .modelInstalled: "バージョン %@ がインストールされています。",
     .modelInstalledUnknown: "モデルがインストールされています（バージョン不明）。",
     .modelNotInstalled: "モデルがインストールされていません。",
-    .size: "使うモデル",
-    .sizeSmall: "Small（%@、メモリ約 %d MB）",
-    .sizeMedium: "Medium（%@、メモリ約 %d MB）",
-    .sizeNote: "Medium のほうが正確に変換します。Small はメモリが少なく、変換も速くなります。メモリは、変換中に AI 変換が入力メソッドに加える使用量の目安です。",
-    .modelUpToDate: "%1$@ %2$@ は最新版です。",
-    .download: "%1$@ %2$@ をダウンロード",
-    .update: "%1$@ %2$@ にアップデート",
-    .downloadNote:
-      "Hugging Face (%2$@) から %1$@ をダウンロードしてモデルのフォルダにインストールします。ダウンロードするのはモデルだけで、入力内容が送信されることはありません。",
-    .downloading: "ダウンロード中… %@ / %@",
+    .modelUpToDate: "バージョン %@ は最新版です。",
+    .download: "ダウンロード",
+    .update: "アップデート",
+    .downloadNote: "Hugging Face からモデルをダウンロードします。入力内容は送信されません。",
+    .downloading: "ダウンロード中…",
     .verifying: "ダウンロードを検証中…",
     .installing: "インストール中…",
     .preparing: "Neural Engine 用にモデルを準備中…（初回のみ、20 秒ほどかかります）",
@@ -95,13 +81,9 @@ public enum AIStrings {
     .latestFailed: "最新のモデルを確認できませんでした: %@",
     .retry: "再試行",
     .remove: "削除…",
-    .removeConfirm: "%1$@（ディスク %2$@）を削除しますか? 使用中のモデルを削除すると、もう一度ダウンロードするまで AI 変換は使えなくなります（設定はそのまま残ります）。",
-    .inUse: "使用中",
-    .rowInstalled: "バージョン %1$@ をインストール済み（ディスク %2$@）",
+    .removeConfirm: "AI モデルを削除しますか？ 再ダウンロードするまで AI 変換は使えません。",
+    .rowInstalled: "バージョン %@ をインストール済み",
     .rowNotInstalled: "インストールされていません",
-    .selectedMissing: "使用中のモデルがインストールされていません。下でダウンロードしてください。",
-    .smallTitle: "Small（%@）",
-    .mediumTitle: "Medium（%@）",
     .removeFailed: "モデルを削除できませんでした: %@",
     .checkAgain: "再確認",
     .saveFailed: "AI 変換の設定を保存できませんでした。",
@@ -118,7 +100,7 @@ public enum AIStrings {
   public static func modelStatus(_ status: AIModelStatus, language: GUILanguage = .current) -> String {
     switch status {
     case .found(_, let info?):
-      return String(format: text(.modelInstalled, language: language), modelName(info), info.version)
+      return String(format: text(.modelInstalled, language: language), info.version)
     case .found(_, nil):
       return text(.modelInstalledUnknown, language: language)
     case .missing:
@@ -126,31 +108,19 @@ public enum AIStrings {
     }
   }
 
-  /// "genmai-90M" (the repository's name for a model this version does not know).
-  public static func modelName(_ info: GenmaiModelInfo) -> String {
-    info.size?.modelName ?? String(info.repository.split(separator: "/").last ?? "")
-  }
-
-  /// The model picker's item: "Small (genmai-90M, about 90 MB of memory)".
-  public static func sizeName(_ size: AIModelSize, language: GUILanguage = .current) -> String {
-    switch size {
-    case .small: String(format: text(.sizeSmall, language: language), size.modelName, size.memoryMegabytes)
-    case .medium: String(format: text(.sizeMedium, language: language), size.modelName, size.memoryMegabytes)
-    }
-  }
-
   /// A button title (`.download` / `.update`) or status line (`.modelUpToDate`) about `release`.
   public static func releaseText(_ key: Key, _ release: GenmaiModelRelease, language: GUILanguage = .current)
     -> String
   {
-    String(format: text(key, language: language), modelName(release.info), release.info.version)
+    let label = text(key, language: language)
+    return key == .modelUpToDate ? String(format: label, release.info.version) : label
   }
 
   /// What the running installation is doing.
   public static func installPhase(_ phase: AIModelInstaller.Phase, language: GUILanguage = .current) -> String {
     switch phase {
-    case .downloading(let received, let total):
-      return String(format: text(.downloading, language: language), bytes(received), bytes(total))
+    case .downloading:
+      return text(.downloading, language: language)
     case .verifying:
       return text(.verifying, language: language)
     case .installing:
@@ -160,32 +130,22 @@ public enum AIStrings {
     }
   }
 
-  /// A model row's title: "Medium (genmai-310M)".
-  public static func rowTitle(_ size: AIModelSize, language: GUILanguage = .current) -> String {
-    String(format: text(size == .small ? .smallTitle : .mediumTitle, language: language), size.modelName)
-  }
-
-  /// A model row's status: the installed version and its size on disk.
-  public static func rowStatus(_ status: AIModelStatus, diskSize: Int64?, language: GUILanguage = .current)
+  public static func rowStatus(_ status: AIModelStatus, language: GUILanguage = .current)
     -> String
   {
     guard status.isFound else { return text(.rowNotInstalled, language: language) }
     guard case .found(_, let info?) = status else { return text(.modelInstalledUnknown, language: language) }
-    return String(format: text(.rowInstalled, language: language), info.version, bytes(diskSize ?? 0))
+    return String(format: text(.rowInstalled, language: language), info.version)
   }
 
   /// The explanation under the download button.
   public static func downloadNote(_ release: GenmaiModelRelease, language: GUILanguage = .current) -> String {
-    String(format: text(.downloadNote, language: language), bytes(release.downloadSize), release.info.repository)
-  }
-
-  static func bytes(_ count: Int64) -> String {
-    count.formatted(.byteCount(style: .file))
+    text(.downloadNote, language: language)
   }
 }
 
 extension ConfigDialogModel {
-  static let aiTimeoutItems: [Int] = [100, 200, 300, 500, 1000, 2000]
+  static let aiTimeoutItems: [Int] = [0, 15, 30, 50, 100, 200, 300, 500, 1000, 2000]
 
   static var aiTimeoutPickerItems: [(Int, String)] {
     aiTimeoutItems.map { ($0, String(format: AIStrings.text(.milliseconds), $0)) }
@@ -218,6 +178,9 @@ extension ConfigDialogModel {
             label: AIStrings.text(.timeout), selection: $model.aiValues.timeoutMilliseconds,
             items: ConfigDialogModel.aiTimeoutPickerItems)
           ConfigPicker(
+            label: AIStrings.text(.draftBeams), selection: $model.aiValues.draftBeams,
+            items: AIConversionSettings.draftBeamRange.map { ($0, "\($0)") })
+          ConfigPicker(
             label: AIStrings.text(.candidates), selection: $model.aiValues.candidateCount,
             items: ConfigDialogModel.aiCandidatePickerItems)
         } header: {
@@ -225,27 +188,7 @@ extension ConfigDialogModel {
         }
         .disabled(!model.aiValues.enabled)
         Section {
-          VStack(alignment: .leading, spacing: 6) {
-            Picker(selection: $model.aiValues.modelSize) {
-              ForEach(AIModelSize.allCases, id: \.self) { size in
-                Text(verbatim: AIStrings.sizeName(size)).tag(size)
-              }
-            } label: {
-              Text(verbatim: AIStrings.text(.size))
-            }
-            Text(verbatim: AIStrings.text(.sizeNote))
-              .font(.callout)
-              .foregroundStyle(.secondary)
-              .fixedSize(horizontal: false, vertical: true)
-            if !model.aiModelStatus().isFound {
-              Label(AIStrings.text(.selectedMissing), systemImage: "exclamationmark.triangle.fill")
-                .font(.callout)
-                .foregroundStyle(.orange)
-            }
-          }
-          ForEach(AIModelSize.allCases, id: \.self) { size in
-            AIModelRow(model: model, size: size)
-          }
+          AIModelRow(model: model, size: .default)
         } header: {
           HStack {
             Text(verbatim: AIStrings.text(.sectionModel))
@@ -264,7 +207,7 @@ extension ConfigDialogModel {
     }
   }
 
-  /// One model: whether it is installed (version, size on disk) and in use, its download / update with progress, and
+  /// Installed version, download / update with progress and
   /// its removal.
   struct AIModelRow: View {
     let model: ConfigDialogModel
@@ -279,18 +222,7 @@ extension ConfigDialogModel {
             .foregroundStyle(status.isFound ? .green : .secondary)
             .accessibilityHidden(true)
           VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-              Text(verbatim: AIStrings.rowTitle(size))
-                .font(.headline)
-              if model.aiValues.modelSize == size {
-                Text(verbatim: AIStrings.text(.inUse))
-                  .font(.caption)
-                  .padding(.horizontal, 6)
-                  .padding(.vertical, 1)
-                  .background(.tint.opacity(0.15), in: .capsule)
-              }
-            }
-            Text(verbatim: AIStrings.rowStatus(status, diskSize: model.aiModelDiskSizes[size]))
+            Text(verbatim: AIStrings.rowStatus(status))
               .font(.callout)
               .foregroundStyle(.secondary)
           }

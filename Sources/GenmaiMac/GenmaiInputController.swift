@@ -187,6 +187,8 @@ public final class GenmaiInputController: ControllerCallback {
 
   private var queuedKeys: [QueuedKey] = []
   private var queueGeneration = 0
+  private var needsModeSync = false
+  private let selectedInputMode: @MainActor () -> String?
 
   private let currentClient: @MainActor () -> (any TextInputClient)?
   private let toolLauncher: (any AppLauncher)?
@@ -206,6 +208,7 @@ public final class GenmaiInputController: ControllerCallback {
     renderer: (any RendererInterface)?,
     currentClient: @escaping @MainActor () -> (any TextInputClient)?,
     toolLauncher: (any AppLauncher)?,
+    selectedInputMode: @escaping @MainActor () -> String? = { nil },
     urlOpener: @escaping @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) },
     markAttributes: @escaping @MainActor (Int32) -> [NSAttributedString.Key: Any] =
       GenmaiInputController.defaultMarkAttributes,
@@ -219,6 +222,7 @@ public final class GenmaiInputController: ControllerCallback {
     self.renderer = renderer
     self.currentClient = currentClient
     self.toolLauncher = toolLauncher
+    self.selectedInputMode = selectedInputMode
     self.urlOpener = urlOpener
     self.markAttributes = markAttributes
     self.selectionRangeFallback = selectionRangeFallback
@@ -254,6 +258,7 @@ public final class GenmaiInputController: ControllerCallback {
   public func activateServer(_ sender: (any TextInputClient)?) {
     // Not in Mozc: a newly focused client starts with an empty AI left context (until the surrounding text is
     // read at the next composition).
+    needsModeSync = true
     aiSurroundingTextObserver?("")
     setupClientBundle(sender)
     if rendererCommand.visible, let renderer {
@@ -739,6 +744,16 @@ public final class GenmaiInputController: ControllerCallback {
     // for mode switch because some text area such like iPhoto person
     // name editor does not call setValue:forTag:client: method.
     if event.type == .keyDown {
+      // TIS can reactivate this client without IMK sending setValue. Read the
+      // selection on the first key, after the source switch has settled.
+      if needsModeSync {
+        needsModeSync = false
+        if mode == .direct, composedString.length == 0,
+          !keyCodeMap.isModeSwitchingKey(event), selectedInputMode() == kHiraganaModeId
+        {
+          switchMode(.hiragana, client: sender)
+        }
+      }
       let currentTime = now()
       let elapsedTime = currentTime - lastKeyDownTime
       let isDoubleTap = event.keyCode == lastKeyCode && elapsedTime < kDoubleTapInterval

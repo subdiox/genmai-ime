@@ -1,9 +1,6 @@
 // Download and installation of the genmai model (not part of Mozc).
 //
-// The model is not bundled with the IME. There are two models, each in its own Hugging Face repository
-// (`AIModelSize`: medium = subdiox/genmai-310M, the default; small = subdiox/genmai-90M). The config dialog
-// (GenmaiApp) and `genmai-cli install` look up the newest release of the chosen model (`GenmaiModelRelease.latest`:
-// the highest vX.Y.Z tag whose config.json this IME can run and that has the Core ML model) and download
+// The settings and CLI download the latest dictionary-aware release from Hugging Face:
 // config.json, tokenizer.json and `model-coreml.zip` (`genmai_coreml.json` + `genmai.mlpackage`, or
 // `genmai_0.mlpackage`, ... for a model split into chunks), each checked against the checksum Hugging Face lists.
 // The archive is extracted (`ZipArchive`), the packages are compiled, and they are installed as `genmai*.mlmodelc` with
@@ -14,43 +11,16 @@ import CoreML
 import Foundation
 import GenmaiBase
 
-/// The genmai models; each has its own Hugging Face repository with its own releases.
+/// The legacy directory name is kept so existing installations can be updated in place.
 public enum AIModelSize: String, Codable, CaseIterable, Sendable {
-  /// genmai-90M: 12 layers, 768 dim (Core ML model 82 MB).
   case small
-  /// genmai-310M: 24 layers, 1024 dim (Core ML model 283 MB).
-  case medium
+  public static let `default` = AIModelSize.small
+  public var repository: String { "subdiox/genmai-90M" }
+  public var modelName: String { "genmai-90M" }
 
-  /// iOS: the small model (a keyboard extension has far less memory than an input method on the Mac).
-  #if os(iOS)
-    public static let `default` = AIModelSize.small
-  #else
-    public static let `default` = AIModelSize.medium
-  #endif
-
-  public var repository: String {
-    switch self {
-    case .small: "subdiox/genmai-90M"
-    case .medium: "subdiox/genmai-310M"
-    }
-  }
-
-  /// "genmai-90M".
-  public var modelName: String { String(repository.split(separator: "/").last ?? "") }
-
-  /// The memory AI conversion adds to the input method with this model, in MB: the process footprint while
-  /// converting, peak (Core ML on the Neural Engine, M4 Pro: genmai-90M 46–90 MB, genmai-310M 77–143 MB).
-  public var memoryMegabytes: Int {
-    switch self {
-    case .small: 90
-    case .medium: 150
-    }
-  }
-
-  /// The model of a repository.
   public init?(repository: String) {
-    guard let size = Self.allCases.first(where: { $0.repository == repository }) else { return nil }
-    self = size
+    guard repository == Self.default.repository else { return nil }
+    self = .default
   }
 }
 
@@ -193,6 +163,10 @@ public struct GenmaiModelRelease: Equatable, Sendable {
       let q = i < y.count ? y[i] : 0
       if p != q { return p < q ? .orderedAscending : .orderedDescending }
     }
+    // The stable release replaces the locally installed preview of the same version.
+    if a.hasSuffix("-rc1") != b.hasSuffix("-rc1") {
+      return a.hasSuffix("-rc1") ? .orderedAscending : .orderedDescending
+    }
     return .orderedSame
   }
 
@@ -248,8 +222,7 @@ public struct GenmaiModelRelease: Equatable, Sendable {
     return json["format"] as? String == coreMLFormat
   }
 
-  /// Whether this IME can run a model with this config.json: GPT-2 (the decoder in GenmaiAI) with the zenzlc
-  /// prompt format (`genmai_prompt_format`; releases before it was recorded used zenzlc).
+  /// Only offer releases trained with dictionary hints.
   public static func isCompatible(config: Data) -> Bool {
     guard let json = try? JSONSerialization.jsonObject(with: config) as? [String: Any],
       json["model_type"] as? String == "gpt2",
@@ -257,8 +230,7 @@ public struct GenmaiModelRelease: Equatable, Sendable {
     else {
       return false
     }
-    let format = json["genmai_prompt_format"] as? String ?? "zenzlc"
-    return format == "zenzlc"
+    return json["genmai_prompt_format"] as? String == "zenzlc-dict1"
   }
 }
 
@@ -275,7 +247,7 @@ public enum AIModelInstallError: Error, Equatable, CustomStringConvertible {
     case .checksum(let file): "\(file) is damaged (checksum mismatch)"
     case .badModel(let message): "unsupported model file: \(message)"
     case .badResponse(let message): "unexpected answer from Hugging Face: \(message)"
-    case .noRelease(let repository): "no model release for this version of genmai in \(repository)"
+    case .noRelease: "No compatible model release is available yet."
     }
   }
 }
