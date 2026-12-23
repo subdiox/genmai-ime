@@ -436,14 +436,14 @@ table; use "…" and "ユーザー".
   dictionary, learning data, settings kept by default).
 - CI: `.github/workflows/ci.yml` builds every product and runs `swift test` on each push to main and on pull
   requests (release build with `-enable-testing`: debug tests took 45 minutes on the runner; code that must hold in
-  debug builds only is not checked there) (macos-26 runner, the same Xcode as releases; the data sets are built and cached, model tests skip).
+  debug builds only is not checked there) (xcode-27 runner, the same Xcode as releases; the data sets are built and cached, model tests skip).
   The local Xcode can be newer than the runner's: code that compiles here can still fail there.
 - Releases: GitHub releases of subdiox/genmai-ime, tag vX.Y.Z (= `kProductVersion`; the first public release is
   1.0.0, earlier releases were removed), asset `Genmai.pkg` (the update check takes any `.pkg`), so
   `releases/latest/download/Genmai.pkg` is always the newest package.
   Bump `kProductVersion`, commit, push, then publish the release `vX.Y.Z` (github.com, or
   `Tools/make_release.sh --publish`, which tags and creates it); the GitHub Actions workflow
-  `.github/workflows/release.yml` (on `release: published`; macos-26 runner, newest Xcode ≥ 26) builds the data set
+  `.github/workflows/release.yml` (on `release: published`; xcode-27 runner, default Xcode 27) builds the data set
   and the package with `Tools/make_installer_pkg.sh --release` and uploads `Genmai.pkg` to the release (a manual run
   is a dry run that keeps the package as an artifact). Until the package is attached the update check skips the
   release. **Signing / notarization** (`--release`): the three bundles are signed with "Developer ID Application"
