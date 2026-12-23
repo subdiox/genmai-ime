@@ -13,7 +13,7 @@ configFiles:
   Release: Signing.xcconfig
 settings:
   base:
-    MARKETING_VERSION: "1.2.1"
+    MARKETING_VERSION: "1.2.2"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "6.0"
     TARGETED_DEVICE_FAMILY: "1,2"

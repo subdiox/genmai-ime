@@ -376,8 +376,43 @@ public final class ConfigDialogModel {
     return aiModelStatuses[size] ?? AIModelStatus.check(aiValues.modelDirectory(for: size))
   }
 
+  public var aiExplanation: AIStrings.Key {
+    if aiModelStatus().isFound { return .explanation }
+    return aiModelInstall.isRunning ? .settingUp : .downloadToEnable
+  }
+
+  /// Older settings can have enabled set even though the model was never installed.
+  public var aiConversionEnabled: Bool {
+    get { aiModelStatus().isFound && aiValues.enabled }
+    set {
+      guard !newValue || aiModelStatus().isFound else { return }
+      aiValues.enabled = newValue
+    }
+  }
+
+  /// Save before notifying the IME, without waiting for the settings window's debounce.
+  private func modelFilesChanged(enabled: Bool) {
+    var settings = aiValues
+    settings.enabled = enabled
+    do {
+      if settings != savedAIValues {
+        try settings.save(to: aiSettingsURL ?? AIConversionSettings.fileURL)
+        savedAIValues = settings
+      }
+      isLoading = true
+      aiValues = settings
+      isLoading = false
+    } catch {
+      showMessage(.critical, AIStrings.text(.saveFailed))
+    }
+    _ = client.reload()
+  }
+
   /// Re-checks the model directories (the "Check again" button).
   public func refreshAIModelStatus() {
+    // Files appear on disk before Core ML finishes preparing them. Keep
+    // the pre-install status if the settings pane is reopened in the meantime.
+    guard !aiModelInstall.isRunning else { return }
     for size in AIModelSize.allCases {
       let directory = aiValues.modelDirectory(for: size)
       let status = AIModelStatus.check(directory)
@@ -417,6 +452,7 @@ public final class ConfigDialogModel {
       release.info.size == size
     else { return }
     let directory = aiValues.modelDirectory(for: size)
+    let firstInstall = !AIModelStatus.check(directory).isFound
     aiModelInstallSize = size
     aiModelInstall = .running(.downloading(received: 0, total: release.downloadSize))
     let installer = aiModelInstaller
@@ -441,9 +477,11 @@ public final class ConfigDialogModel {
       }
     }
     aiModelInstallTask = Task { [weak self] in
+      var installed = false
       let result: AIModelInstallState
       do {
         try await installer(release, directory, report)
+        installed = true
         result = .idle
       } catch is CancellationError {
         result = .idle
@@ -454,8 +492,8 @@ public final class ConfigDialogModel {
       self.aiModelInstallTask = nil
       self.aiModelInstall = result
       self.refreshAIModelStatus()
-      if result == .idle, self.aiModelStatus(size).isFound {
-        _ = self.client.reload()
+      if installed, self.aiValues.resolvedModelDirectory == directory, self.aiModelStatus(size).isFound {
+        self.modelFilesChanged(enabled: firstInstall || self.aiValues.enabled)
       }
     }
   }
@@ -481,7 +519,7 @@ public final class ConfigDialogModel {
       aiModelInstall = .idle
     }
     refreshAIModelStatus()
-    _ = client.reload()
+    modelFilesChanged(enabled: aiConversionEnabled)
   }
 
   /// Cancels the running download / installation (the model directory is left as it was).

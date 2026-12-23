@@ -137,7 +137,12 @@ import Testing
       try Self.makeModel(in: directory, info: release.info)
       installed.withLock { $0.append(directory) }
     }
+    #expect(model.aiExplanation == .downloadToEnable)
+    model.aiConversionEnabled = true
+    #expect(!model.aiValues.enabled)
     model.installAIModel(.small)
+    #expect(!model.aiConversionEnabled)
+    #expect(model.aiExplanation == .settingUp)
     #expect(model.aiModelInstall.isRunning)
     #expect(model.aiModelInstallSize == .small)
     model.installAIModel(.small)  // one at a time
@@ -146,10 +151,37 @@ import Testing
     #expect(model.aiModelStatus(.small) == .found(model.aiValues.resolvedModelDirectory, info: Self.release.info))
     #expect(!model.aiModelStatus(.small).needsInstall(Self.release))
     #expect(client.reloadCount == 1)
+    #expect(model.aiConversionEnabled)
+    #expect(model.aiExplanation == .explanation)
+    #expect(AIConversionSettings.load(from: dir.settings) == model.aiValues)
     #expect(installed.withLock { $0 } == [dir.url.appending(path: "model", directoryHint: .isDirectory)])
     #expect(AIConversionSettings().modelDirectory(for: .small).lastPathComponent == "genmai-90M")
     #expect(AIStrings.releaseText(.download, Self.smallRelease, language: .english) == "Download")
-    #expect(AIStrings.installPhase(.preparing, language: .japanese).hasPrefix("Neural Engine 用に"))
+    #expect(AIStrings.installPhase(.preparing, language: .japanese).contains("60 秒以上"))
+  }
+
+  @Test func staleEnabledSettingAndDisabledUpdate() async throws {
+    let dir = TempDir()
+    let path = dir.url.appending(path: "model")
+    try AIConversionSettings(enabled: true, modelDirectory: path.path).save(to: dir.settings)
+    let client = ConfigDialogMockClient()
+    let model = ConfigDialogModel(client: client, aiSettingsURL: dir.settings)
+    #expect(!model.aiConversionEnabled)
+    model.aiModelReleaseFetcher = { _ in Self.release }
+    model.aiModelInstaller = { release, directory, _ in try Self.makeModel(in: directory, info: release.info) }
+    await model.checkLatestAIModels()
+    model.installAIModel(.small)
+    while model.aiModelInstall.isRunning { await Task.yield() }
+    #expect(model.aiConversionEnabled)
+    #expect(client.reloadCount == 1)
+    model.aiConversionEnabled = false
+    try Self.smallRelease.info.save(to: path)
+    model.refreshAIModelStatus()
+    model.installAIModel(.small)
+    while model.aiModelInstall.isRunning { await Task.yield() }
+    #expect(!model.aiConversionEnabled)
+    #expect(!AIConversionSettings.load(from: dir.settings).enabled)
+    #expect(client.reloadCount == 2)
   }
 
   @Test func failedOrCancelledInstallation() async throws {
@@ -173,6 +205,8 @@ import Testing
     #expect(model.aiModelInstall == .idle)
     #expect(!model.aiModelStatus().isFound)
     #expect(client.reloadCount == 0)
+    #expect(!model.aiConversionEnabled)
+    #expect(!model.aiValues.enabled)
   }
 
   @Test func removesOnlyTheChosenModelsFiles() throws {
@@ -186,6 +220,9 @@ import Testing
     model.refreshAIModelStatus()
     #expect(model.aiModelStatus().isFound)
 
+    model.aiConversionEnabled = true
+    model.apply()
+    #expect(AIConversionSettings.load(from: dir.settings).enabled)
     model.removeAIModel(.small)
     #expect(model.pendingMessage?.kind == .question)
     #expect(model.pendingMessage?.text == AIStrings.text(.removeConfirm))
@@ -193,6 +230,8 @@ import Testing
     model.performRemoveAIModel(.small)
     #expect(!model.aiModelStatus().isFound)
     #expect(client.reloadCount == 1)
+    #expect(!model.aiConversionEnabled)
+    #expect(!AIConversionSettings.load(from: dir.settings).enabled)
     #expect(try FileManager.default.contentsOfDirectory(atPath: modelDir.path) == ["notes.txt"])
 
     // an otherwise empty model directory is removed too

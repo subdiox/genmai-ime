@@ -475,6 +475,15 @@ func conversionRequest() -> ConversionRequest {
     }
   }
 
+  @Test func prepareInstalledDecoderFunctions() {
+    let config = Data(#"{"prompt_slots":256,"tree_width":64,"sentence_widths":[192,128,128,64,512]}"#.utf8)
+    #expect(
+      AIModelInstaller.preparationFunctions(config: config, packageCount: 1)
+        == ["prefill", "decode", "tree", "tree128", "tree192"])
+    #expect(AIModelInstaller.preparationFunctions(config: config, packageCount: 2) == ["prefill", "decode"])
+    #expect(AIModelInstaller.preparationFunctions(config: Data("{}".utf8), packageCount: 1) == ["prefill", "decode"])
+  }
+
   @Test func coreMLModelStatus() throws {
     let dir = FileManager.default.temporaryDirectory.appending(path: "ai-model-status-\(UUID())")
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

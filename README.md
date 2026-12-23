@@ -29,7 +29,8 @@ AI conversion is off by default. To try it on Mac, open **Genmai Settings → AI
 
 1. Click **Download** to get the [Core ML model](https://huggingface.co/subdiox/genmai-90M) from Hugging Face.
    If you already have a model and **Update** appears, click it to get the latest compatible version.
-2. Turn on **Use AI conversion**.
+2. Wait for setup to finish. **Use AI conversion** turns on automatically after the first download.
+   Updating an installed model preserves your choice.
 
 Genmai prepares candidates while you type. If the AI result is still pending when you press Space,
 Genmai waits up to **30 ms** by default, then uses the dictionary result. Set **Maximum wait at the

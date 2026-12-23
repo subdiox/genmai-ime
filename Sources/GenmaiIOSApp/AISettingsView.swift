@@ -14,10 +14,11 @@
     var body: some View {
       Form {
         Section {
-          Toggle(AIStrings.text(.enable), isOn: $model.aiValues.enabled)
+          Toggle(AIStrings.text(.enable), isOn: $model.aiConversionEnabled)
+            .disabled(!model.aiModelStatus().isFound)
         } footer: {
           VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: AIStrings.text(.explanation))
+            Text(verbatim: AIStrings.text(model.aiExplanation))
             Text(verbatim: AppStrings.text(.aiFullAccess))
           }
         }
@@ -32,7 +33,10 @@
         model.refreshAIModelStatus()
         await model.checkLatestAIModels(force: true)
       }
-      .task { await model.checkLatestAIModels() }
+      .task {
+        model.refreshAIModelStatus()
+        await model.checkLatestAIModels()
+      }
     }
   }
 
@@ -67,8 +71,10 @@
               ProgressView()
                 .progressViewStyle(.linear)
             }
-            Button(AIStrings.text(.cancel), role: .cancel) { model.cancelAIModelInstall() }
-              .buttonStyle(.borderless)
+            if phase != .preparing {
+              Button(AIStrings.text(.cancel), role: .cancel) { model.cancelAIModelInstall() }
+                .buttonStyle(.borderless)
+            }
           }
         } else {
           latest(status)

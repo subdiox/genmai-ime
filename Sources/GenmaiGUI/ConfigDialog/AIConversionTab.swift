@@ -8,7 +8,9 @@ import SwiftUI
 /// English / Japanese strings of the AI tab (Mozc's Qt translations do not have them).
 public enum AIStrings {
   public enum Key: CaseIterable, Sendable {
-    case tab, sectionAI, enable, explanation, sectionSettings, timeout, candidates, draftBeams, sectionModel,
+    case tab, sectionAI, enable, explanation, downloadToEnable, settingUp, sectionSettings, timeout, candidates,
+      draftBeams,
+      sectionModel,
       modelInstalled,
       modelInstalledUnknown, modelNotInstalled,
       modelUpToDate, download, update, downloadNote, downloading, verifying, installing, cancel, installFailed,
@@ -20,6 +22,9 @@ public enum AIStrings {
     .tab: "AI",
     .sectionAI: "AI conversion",
     .enable: "Use AI conversion",
+    .downloadToEnable: "Download the model below to enable AI conversion. Initial setup can take 60 seconds or longer.",
+    .settingUp:
+      "Only dictionary conversion is available during setup. AI conversion will turn on automatically when setup finishes.",
     .explanation:
       "Converts with a local language model (genmai) in addition to the dictionary-based conversion and puts its result first when it differs. Your input is never sent over the network. Turned off, only the dictionary-based conversion is used.",
     .sectionSettings: "Settings",
@@ -37,7 +42,7 @@ public enum AIStrings {
     .downloading: "Downloading…",
     .verifying: "Verifying the download…",
     .installing: "Installing…",
-    .preparing: "Preparing the model for the Neural Engine… (first time only, about 20 seconds)",
+    .preparing: "Preparing the model for the Neural Engine… This can take 60 seconds or longer.",
     .cancel: "Cancel",
     .installFailed: "Could not install the model: %@",
     .checkingLatest: "Checking for the latest model…",
@@ -57,6 +62,8 @@ public enum AIStrings {
     .tab: "AI",
     .sectionAI: "AI 変換",
     .enable: "AI 変換を使う",
+    .downloadToEnable: "下の「ダウンロード」で AI 変換を有効にできます。初回の準備には 60 秒以上かかることがあります。",
+    .settingUp: "準備中は辞書変換のみ使えます。準備がすべて完了すると、AI 変換が自動でオンになります。",
     .explanation:
       "辞書を用いた変換に加えてローカルの言語モデル (genmai) で変換し、結果が異なる場合はそれを第一候補にします。入力内容がネットワークに送信されることはありません。オフにすると辞書を用いた変換だけを使います。",
     .sectionSettings: "設定",
@@ -74,7 +81,7 @@ public enum AIStrings {
     .downloading: "ダウンロード中…",
     .verifying: "ダウンロードを検証中…",
     .installing: "インストール中…",
-    .preparing: "Neural Engine 用にモデルを準備中…（初回のみ、20 秒ほどかかります）",
+    .preparing: "Neural Engine 用にモデルを準備中… 60 秒以上かかることがあります。",
     .cancel: "キャンセル",
     .installFailed: "モデルをインストールできませんでした: %@",
     .checkingLatest: "最新のモデルを確認中…",
@@ -165,8 +172,9 @@ extension ConfigDialogModel {
       Form {
         SettingsPaneHeader(pane: .ai)
         Section {
-          ConfigToggle(label: AIStrings.text(.enable), isOn: $model.aiValues.enabled)
-          Text(verbatim: AIStrings.text(.explanation))
+          ConfigToggle(label: AIStrings.text(.enable), isOn: $model.aiConversionEnabled)
+            .disabled(!model.aiModelStatus().isFound)
+          Text(verbatim: AIStrings.text(model.aiExplanation))
             .font(.callout)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
@@ -186,7 +194,7 @@ extension ConfigDialogModel {
         } header: {
           Text(verbatim: AIStrings.text(.sectionSettings))
         }
-        .disabled(!model.aiValues.enabled)
+        .disabled(!model.aiConversionEnabled)
         Section {
           AIModelRow(model: model, size: .default)
         } header: {
@@ -203,7 +211,10 @@ extension ConfigDialogModel {
         }
       }
       .formStyle(.grouped)
-      .task { await model.checkLatestAIModels() }
+      .task {
+        model.refreshAIModelStatus()
+        await model.checkLatestAIModels()
+      }
     }
   }
 
@@ -237,6 +248,7 @@ extension ConfigDialogModel {
             VStack(alignment: .leading, spacing: 4) {
               Text(verbatim: AIStrings.installPhase(phase))
                 .monospacedDigit()
+                .fixedSize(horizontal: false, vertical: true)
               if case .downloading(let received, let total) = phase {
                 ProgressView(value: Double(received), total: Double(max(total, 1)))
               } else {
@@ -244,7 +256,9 @@ extension ConfigDialogModel {
                   .progressViewStyle(.linear)
               }
             }
-            Button(AIStrings.text(.cancel)) { model.cancelAIModelInstall() }
+            if phase != .preparing {
+              Button(AIStrings.text(.cancel)) { model.cancelAIModelInstall() }
+            }
           }
         } else {
           AIModelLatestRow(model: model, size: size)

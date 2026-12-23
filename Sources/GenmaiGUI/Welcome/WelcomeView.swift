@@ -27,14 +27,14 @@
         "After you log out and log back in, choose [ProductName] in the input menu in the menu bar, or switch with Control-Space.",
       .aiTitle: "AI conversion",
       .aiDetail:
-        "In addition to the dictionary-based conversion, a language model on your Mac converts whole sentences. Your input is never sent over the network. Turning it on downloads the model.",
+        "In addition to the dictionary-based conversion, a language model on your Mac converts whole sentences. Your input is never sent over the network. AI conversion turns on after the model finishes downloading and setup is complete. Until then, you can use dictionary conversion.",
       .enableAI: "Turn On AI Conversion",
       .later: "Not Now",
       .done: "Done",
       .checking: "Looking up the model…",
       .downloading: "Downloading…",
       .installing: "Installing…",
-      .preparing: "Preparing the model for the Neural Engine… (first time only, about 20 seconds)",
+      .preparing: "Preparing the model for the Neural Engine… This can take 60 seconds or longer.",
       .enabled: "AI conversion is on.",
       .failed: "Could not install the model: %@",
       .settingsHint: "You can change this at any time in the [ProductName] settings.",
@@ -49,14 +49,14 @@
       .switchDetail: "ログアウトしてもう一度ログインしたあと、メニューバーの入力メニューで [ProductName] を選ぶか、Control+Space で切り替えます。",
       .aiTitle: "AI 変換",
       .aiDetail:
-        "辞書を用いた変換に加えて、この Mac の中の言語モデルで文全体を変換します。入力内容がネットワークに送信されることはありません。オンにするとモデルをダウンロードします。",
+        "辞書を用いた変換に加えて、この Mac の中の言語モデルで文全体を変換します。入力内容がネットワークに送信されることはありません。ダウンロードと準備がすべて完了すると、AI 変換がオンになります。それまでは辞書変換のみ使えます。",
       .enableAI: "AI 変換をオンにする",
       .later: "あとで",
       .done: "完了",
       .checking: "モデルを確認中…",
       .downloading: "ダウンロード中…",
       .installing: "インストール中…",
-      .preparing: "Neural Engine 用にモデルを準備中…（初回のみ、20 秒ほどかかります）",
+      .preparing: "Neural Engine 用にモデルを準備中… 60 秒以上かかることがあります。",
       .enabled: "AI 変換をオンにしました。",
       .failed: "モデルをインストールできませんでした: %@",
       .settingsHint: "この設定は [ProductName] の設定からいつでも変更できます。",
@@ -346,6 +346,7 @@
       VStack(alignment: .leading, spacing: 4) {
         Text(verbatim: text)
           .monospacedDigit()
+          .fixedSize(horizontal: false, vertical: true)
         if let fraction {
           ProgressView(value: fraction)
         } else {

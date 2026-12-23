@@ -202,6 +202,32 @@ func sendSpecial(_ client: InProcessClient, _ special: KeyEvent.SpecialKey) -> O
 }
 
 extension GenmaiAugmenterTests {
+  @MainActor
+  @Test(.enabled(if: ModelPaths.ossDataAvailable))
+  func reloadPicksUpNewlyInstalledModel() async throws {
+    let source = try #require(ModelPaths.modelDirectory)
+    try await SystemUtil.withTempUserProfile { _ in
+      try await ConfigHandler.withScopedHandlerForTesting {
+        let settings = AIConversionSettings(enabled: true)
+        try settings.save()
+        let directory = settings.resolvedModelDirectory
+        let hook = AIConversionHook.makeGenmai()
+        let backend = SessionHandlerBackend(aiHook: hook)
+        let augmenter = try #require(hook.genmai)
+        await augmenter.waitUntilLoaded()
+        #expect(augmenter.status != .ready)
+        try FileManager.default.createDirectory(
+          at: directory.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: directory, withDestinationURL: source)
+        backend.handleToolCommand("reload")
+        await augmenter.waitUntilLoaded()
+        #expect(augmenter.status == .ready)
+        let texts = try await augmenter.convert(reading: "にほんご", context: "", maxResults: 1)
+        #expect(texts.first == "日本語")
+      }
+    }
+  }
+
   /// Check every refresh, including any intermediate result before SPACE.
   @MainActor
   @Test(.enabled(if: ModelPaths.ossDataAvailable))

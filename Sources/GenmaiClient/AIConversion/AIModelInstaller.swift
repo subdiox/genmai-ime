@@ -344,12 +344,12 @@ public enum AIModelInstaller {
     for name in coreMLModelFiles(in: directory) where !compiledNames.contains(name) {
       try? fm.removeItem(at: directory.appending(path: name))
     }
-    // The first load compiles the model for the Neural Engine (~20 s for genmai-310M). The system caches that per
-    // path, so it is done here, at the model's final path: the input method then loads it at once. Not fatal: the
-    // input method would compile it itself.
+    // Warm every decoder at its final path so that the IME can use the
+    // same Core ML cache as soon as it receives the reload notification.
     progress(.preparing)
+    let functions = preparationFunctions(config: data, packageCount: compiledNames.count)
     for name in compiledNames {
-      for function in ["prefill", "decode"] {
+      for function in functions {
         let configuration = MLModelConfiguration()
         configuration.computeUnits = .cpuAndNeuralEngine
         configuration.functionName = function
@@ -357,6 +357,20 @@ public enum AIModelInstaller {
       }
     }
     try? fm.removeItem(at: downloads)
+  }
+
+  static func preparationFunctions(config: Data, packageCount: Int) -> [String] {
+    var names = ["prefill", "decode"]
+    guard packageCount == 1,
+      let json = try? JSONSerialization.jsonObject(with: config) as? [String: Any],
+      let slots = json["prompt_slots"] as? Int, let width = json["tree_width"] as? Int,
+      width > 0, width <= slots
+    else { return names }
+    names.append("tree")
+    for n in Set(json["sentence_widths"] as? [Int] ?? []).sorted() where n > width && n <= slots {
+      names.append("tree\(n)")
+    }
+    return names
   }
 
   /// The Core ML model's shapes in the model directory (`GenmaiCoreMLModel.configFileName` in GenmaiAI).
