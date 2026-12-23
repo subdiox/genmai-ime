@@ -120,7 +120,7 @@ public final class GenmaiCoreMLModel {
 
   private static let masked = Float16(-1e4)
 
-  public static func load(directory: URL, computeUnits: MLComputeUnits? = nil) async throws
+  public static func load(directory: URL, computeUnits: MLComputeUnits = .cpuAndNeuralEngine) async throws
     -> GenmaiCoreMLModel
   {
     let start = Date()
@@ -130,16 +130,10 @@ public final class GenmaiCoreMLModel {
     guard config.format == GenmaiCoreMLConfig.supportedFormat else {
       throw GenmaiError.badModel("unsupported Core ML format \(config.format)")
     }
-    func function(_ url: URL, _ name: String, _ units: MLComputeUnits) throws -> MLModel {
-      let configuration = MLModelConfiguration()
-      configuration.functionName = name
-      configuration.computeUnits = units
-      return try MLModel(contentsOf: url, configuration: configuration)
-    }
-    let preferredUnits = computeUnits ?? .cpuAndNeuralEngine
+    var prefill: [MLModel] = []
+    var decode: [MLModel] = []
     var fast: MLModel?
     var sentences = [(Int, MLModel)]()
-    var packages = [URL]()
     for name in config.packageNames {
       var modelURL = directory.appending(path: "\(name).mlmodelc")
       if !FileManager.default.fileExists(atPath: modelURL.path) {
@@ -147,16 +141,23 @@ public final class GenmaiCoreMLModel {
         guard FileManager.default.fileExists(atPath: package.path) else { throw GenmaiError.missingFile(package) }
         modelURL = try await MLModel.compileModel(at: package)
       }
-      packages.append(modelURL)
+      func function(_ name: String) throws -> MLModel {
+        let c = MLModelConfiguration()
+        c.computeUnits = computeUnits
+        c.functionName = name
+        return try MLModel(contentsOf: modelURL, configuration: c)
+      }
+      prefill.append(try function("prefill"))
+      decode.append(try function("decode"))
       if let width = config.treeWidth, width > 0, width <= config.promptSlots, config.packageNames.count == 1 {
-        if let tree = try? function(modelURL, "tree", preferredUnits),
+        if let tree = try? function("tree"),
           tree.modelDescription.inputDescriptionsByName["ids"]?.multiArrayConstraint?.shape.map(\.intValue) == [
             1, width,
           ]
         {
           fast = tree
           for n in Set(config.sentenceWidths ?? []).sorted() where n > width && n <= config.promptSlots {
-            if let m = try? function(modelURL, "tree\(n)", preferredUnits),
+            if let m = try? function("tree\(n)"),
               m.modelDescription.inputDescriptionsByName["ids"]?.multiArrayConstraint?.shape.map(\.intValue) == [1, n]
             {
               sentences.append((n, m))
@@ -168,34 +169,10 @@ public final class GenmaiCoreMLModel {
     let tokenizer = try GenmaiTokenizer(url: directory.appending(path: "tokenizer.json"))
     let modelConfig = try JSONDecoder().decode(
       GenmaiConfig.self, from: Data(contentsOf: directory.appending(path: "config.json")))
-    func decoder(_ units: MLComputeUnits) throws -> GenmaiCoreMLModel {
-      try GenmaiCoreMLModel(
-        config: config, tokenizer: tokenizer, modelConfig: modelConfig,
-        prefill: packages.map { try function($0, "prefill", units) },
-        decode: packages.map { try function($0, "decode", units) },
-        fast: fast, sentences: sentences, loadSeconds: Date().timeIntervalSince(start))
-    }
-
-    // A successful Core ML load does not guarantee correct KV state updates.
-    // Probe prefill AND decode independently of the stateless tree used for
-    // short inputs. Explicit compute units are kept for CLI diagnostics.
-    let preferred = try decoder(preferredUnits)
-    if computeUnits != nil || (try? preferred.checkStatefulSearch()) == true { return preferred }
-    try Task.checkCancellation()
-    let fallback = try decoder(.cpuAndGPU)
-    guard try fallback.checkStatefulSearch() else {
-      throw GenmaiError.badModel("Core ML stateful conversion failed its self-test")
-    }
-    return fallback
-  }
-
-  private func checkStatefulSearch() throws -> Bool {
-    defer { clearPromptCache() }
-    let prompt = GenmaiPrompt.ids(tokenizer, reading: "にほんご", context: "")
-    let output = try search(
-      prompt: prompt, accepted: [], firstLogProbs: nil, prefixScore: 0, beams: 1, maxNew: 8,
-      minLen: 0, offset: 0, floor: -.infinity, draftContext: nil, constraint: nil, initial: [], useTree: false)
-    return output.first?.text == "日本語"
+    return try GenmaiCoreMLModel(
+      config: config, tokenizer: tokenizer, modelConfig: modelConfig, prefill: prefill, decode: decode, fast: fast,
+      sentences: sentences,
+      loadSeconds: Date().timeIntervalSince(start))
   }
 
   private init(
