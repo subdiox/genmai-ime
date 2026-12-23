@@ -22,7 +22,7 @@ public enum AIStrings {
     .tab: "AI",
     .sectionAI: "AI conversion",
     .enable: "Use AI conversion",
-    .downloadToEnable: "Download the model below to enable AI conversion. Initial setup can take 60 seconds or longer.",
+    .downloadToEnable: "Download the model to enable AI conversion. Initial setup can take 60 seconds or longer.",
     .settingUp:
       "Only dictionary conversion is available during setup. AI conversion will turn on automatically when setup finishes.",
     .explanation:
@@ -62,7 +62,7 @@ public enum AIStrings {
     .tab: "AI",
     .sectionAI: "AI 変換",
     .enable: "AI 変換を使う",
-    .downloadToEnable: "下の「ダウンロード」で AI 変換を有効にできます。初回の準備には 60 秒以上かかることがあります。",
+    .downloadToEnable: "「ダウンロード」で AI 変換を有効にできます。初回の準備には 60 秒以上かかることがあります。",
     .settingUp: "準備中は辞書変換のみ使えます。準備がすべて完了すると、AI 変換が自動でオンになります。",
     .explanation:
       "辞書を用いた変換に加えてローカルの言語モデル (genmai) で変換し、結果が異なる場合はそれを第一候補にします。入力内容がネットワークに送信されることはありません。オフにすると辞書を用いた変換だけを使います。",
@@ -172,6 +172,20 @@ extension ConfigDialogModel {
       Form {
         SettingsPaneHeader(pane: .ai)
         Section {
+          AIModelRow(model: model, size: .default)
+        } header: {
+          HStack {
+            Text(verbatim: AIStrings.text(.sectionModel))
+            Spacer()
+            Button(AIStrings.text(.checkAgain)) {
+              model.refreshAIModelStatus()
+              Task { await model.checkLatestAIModels(force: true) }
+            }
+            .font(.callout)
+            .disabled(model.aiModelInstall.isRunning)
+          }
+        }
+        Section {
           ConfigToggle(label: AIStrings.text(.enable), isOn: $model.aiConversionEnabled)
             .disabled(!model.aiModelStatus().isFound)
           Text(verbatim: AIStrings.text(model.aiExplanation))
@@ -195,20 +209,6 @@ extension ConfigDialogModel {
           Text(verbatim: AIStrings.text(.sectionSettings))
         }
         .disabled(!model.aiConversionEnabled)
-        Section {
-          AIModelRow(model: model, size: .default)
-        } header: {
-          HStack {
-            Text(verbatim: AIStrings.text(.sectionModel))
-            Spacer()
-            Button(AIStrings.text(.checkAgain)) {
-              model.refreshAIModelStatus()
-              Task { await model.checkLatestAIModels(force: true) }
-            }
-            .font(.callout)
-            .disabled(model.aiModelInstall.isRunning)
-          }
-        }
       }
       .formStyle(.grouped)
       .task {

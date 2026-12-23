@@ -14,6 +14,11 @@
     var body: some View {
       Form {
         Section {
+          IOSModelRow(model: model, size: .default)
+        } header: {
+          Text(verbatim: AIStrings.text(.sectionModel))
+        }
+        Section {
           Toggle(AIStrings.text(.enable), isOn: $model.aiConversionEnabled)
             .disabled(!model.aiModelStatus().isFound)
         } footer: {
@@ -21,11 +26,6 @@
             Text(verbatim: AIStrings.text(model.aiExplanation))
             Text(verbatim: AppStrings.text(.aiFullAccess))
           }
-        }
-        Section {
-          IOSModelRow(model: model, size: .default)
-        } header: {
-          Text(verbatim: AIStrings.text(.sectionModel))
         }
       }
       .navigationTitle(AIStrings.text(.sectionAI))
