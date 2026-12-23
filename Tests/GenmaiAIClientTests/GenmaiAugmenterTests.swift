@@ -202,6 +202,43 @@ func sendSpecial(_ client: InProcessClient, _ special: KeyEvent.SpecialKey) -> O
 }
 
 extension GenmaiAugmenterTests {
+  /// Check every refresh, including any intermediate result before SPACE.
+  @MainActor
+  @Test(.enabled(if: ModelPaths.ossDataAvailable))
+  func typingKeepsReadableSuggestionsDuringDraftVerification() async throws {
+    await SystemUtil.withTempUserProfile { _ in
+      await ConfigHandler.withScopedHandlerForTesting {
+        await CharacterFormManager.withScopedManagerForTesting {
+          let hook = AIConversionHook.makeGenmai(settings: SharedAugmenter.settings)
+          await hook.genmai?.waitUntilLoaded()
+          let backend = SessionHandlerBackend(aiHook: hook)
+          await hook.waitForReadingCheck()
+          let client = InProcessClient.make(backend: backend)
+          _ = sendSpecial(client, .on)
+          var reading = ""
+          for kana in "よろしくおねがいします" {
+            reading.append(kana)
+            var key = KeyEvent()
+            key.keyString = String(kana)
+            key.mode = .hiragana
+            var result = client.sendKey(key)
+            while let output = result {
+              let top = output.candidateWindow.candidate.first?.value ?? ""
+              #expect(!top.hasPrefix("四") && !top.hasPrefix("丁し"), "Reading: \(reading), top: \(top)")
+              guard let update = hook.suggestionUpdate(), await update.value else { break }
+              var refresh = SessionCommand()
+              refresh.type = .moveCursor
+              refresh.cursorPosition = output.preedit.cursor
+              result = client.sendCommand(refresh)
+            }
+            await hook.genmai?.waitForPreparation(speculation: true)
+          }
+          #expect(sendSpecial(client, .space)?.preedit.segment.map(\.value).joined() == "よろしくお願いします")
+        }
+      }
+    }
+  }
+
   @MainActor
   @Test(.enabled(if: ModelPaths.ossDataAvailable, "Data/genmai.data is missing"))
   func aiConversionInTheSessionLayer() async throws {

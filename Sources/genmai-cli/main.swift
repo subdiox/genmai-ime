@@ -22,7 +22,7 @@
 //       and reports top-1 accuracy and conversion-key latency (see SessionEval.swift).
 //   --model DIR (or GENMAI_MODEL_DIR) overrides the default model directory (~/Library/Application Support/Genmai/
 //   model, a Core ML model as installed or written by Tools/coreml/genmai_coreml.py); --units ane|cpu|gpu|all picks
-//   Core ML's compute units (default ane: CPU and Neural Engine).
+//   Core ML's compute units (default: automatic).
 
 import CoreML
 import Foundation
@@ -66,8 +66,9 @@ args.removeFirst()
 }
 
 @MainActor func loadConverter() async -> GenmaiConverter {
-  let units: MLComputeUnits =
-    switch option("--units") ?? "ane" {
+  let units: MLComputeUnits? =
+    switch option("--units") {
+    case nil: nil
     case "cpu": .cpuOnly
     case "gpu": .cpuAndGPU
     case "ane": .cpuAndNeuralEngine

@@ -49,7 +49,7 @@ public actor GenmaiConverter {
   /// Loads the Core ML model in `directory` (`GenmaiCoreMLModel`). The first load on a Mac compiles the model for
   /// the Neural Engine; the system caches that.
   public init(
-    directory: URL, computeUnits: MLComputeUnits = .cpuAndNeuralEngine
+    directory: URL, computeUnits: MLComputeUnits? = nil
   )
     async throws
   {

@@ -14,9 +14,17 @@ public struct CloseDialogAction: Sendable {
   @MainActor public func callAsFunction() { action() }
 }
 
+// The standalone macOS Command Line Tools do not ship SwiftUI's @Entry macro.
+private enum CloseDialogKey: EnvironmentKey {
+  static let defaultValue = CloseDialogAction {}
+}
+
 extension EnvironmentValues {
   /// The action that closes the hosting dialog window. Defaults to a no-op (previews, tests).
-  @Entry public var closeDialog = CloseDialogAction {}
+  public var closeDialog: CloseDialogAction {
+    get { self[CloseDialogKey.self] }
+    set { self[CloseDialogKey.self] = newValue }
+  }
 }
 
 /// Presents modal alerts the way QMessageBox::{information,warning,critical,question} does.

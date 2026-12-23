@@ -540,11 +540,14 @@ public final class AIConversionHook: Sendable {
       maxCandidates: settings.candidateCount, rejected: { rejected.contains($0) },
       keepsDictionaryWord: dictionaryWordRule(settings))
     let shown = Self.topValue(conversion)
-    state.withLock { s in
-      s.sessions[s.activeSession]?.lastSuggestion = Suggestion(reading: reading, text: shown)
-    }
     let segment = segments.mutableConversionSegment(0)
     let engineTop = segment.candidatesSize > 0 ? segment.candidate(0).value : ""
+    // Carry only an actual AI correction. Extending a dictionary prediction
+    // (e.g. よろ → 丁) or unchanged kana can hide the next completion.
+    state.withLock { s in
+      s.sessions[s.activeSession]?.lastSuggestion =
+        shown != engineTop && shown != reading ? Suggestion(reading: reading, text: shown) : nil
+    }
     if shown != engineTop {
       // Marked like the conversion's AI candidates (not when Mozc's suggestion already agrees); committing it
       // teaches Mozc like a user choice.

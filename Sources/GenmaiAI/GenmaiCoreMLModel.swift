@@ -19,7 +19,7 @@
 //
 // The B rows hold one search, so the contexts of a batch are searched one after another; `GenmaiSearchBound` stops
 // those that cannot change the result of an `extend`. Drafts are
-// verified by prefilling them after the prompt: the accepted tokens' KV stays in the prompt slots.
+// verified with the same tree or stateful decoder as their continuation.
 
 import CoreML
 import Foundation
@@ -103,6 +103,7 @@ public final class GenmaiCoreMLModel {
     return sentenceModels.first { count <= $0.width }
   }
   private let fast: MLModel?
+  private var maxTreeWidth: Int { sentenceModels.last?.width ?? fastWidth }
   private var fastWidth: Int { fast == nil ? 0 : config.treeWidth ?? 0 }
   private let eos: Int32
   private let vocabSize: Int
@@ -119,7 +120,7 @@ public final class GenmaiCoreMLModel {
 
   private static let masked = Float16(-1e4)
 
-  public static func load(directory: URL, computeUnits: MLComputeUnits = .cpuAndNeuralEngine) async throws
+  public static func load(directory: URL, computeUnits: MLComputeUnits? = nil) async throws
     -> GenmaiCoreMLModel
   {
     let start = Date()
@@ -129,10 +130,16 @@ public final class GenmaiCoreMLModel {
     guard config.format == GenmaiCoreMLConfig.supportedFormat else {
       throw GenmaiError.badModel("unsupported Core ML format \(config.format)")
     }
-    var prefill: [MLModel] = []
-    var decode: [MLModel] = []
+    func function(_ url: URL, _ name: String, _ units: MLComputeUnits) throws -> MLModel {
+      let configuration = MLModelConfiguration()
+      configuration.functionName = name
+      configuration.computeUnits = units
+      return try MLModel(contentsOf: url, configuration: configuration)
+    }
+    let preferredUnits = computeUnits ?? .cpuAndNeuralEngine
     var fast: MLModel?
     var sentences = [(Int, MLModel)]()
+    var packages = [URL]()
     for name in config.packageNames {
       var modelURL = directory.appending(path: "\(name).mlmodelc")
       if !FileManager.default.fileExists(atPath: modelURL.path) {
@@ -140,23 +147,16 @@ public final class GenmaiCoreMLModel {
         guard FileManager.default.fileExists(atPath: package.path) else { throw GenmaiError.missingFile(package) }
         modelURL = try await MLModel.compileModel(at: package)
       }
-      func function(_ name: String) throws -> MLModel {
-        let c = MLModelConfiguration()
-        c.computeUnits = computeUnits
-        c.functionName = name
-        return try MLModel(contentsOf: modelURL, configuration: c)
-      }
-      prefill.append(try function("prefill"))
-      decode.append(try function("decode"))
+      packages.append(modelURL)
       if let width = config.treeWidth, width > 0, width <= config.promptSlots, config.packageNames.count == 1 {
-        if let tree = try? function("tree"),
+        if let tree = try? function(modelURL, "tree", preferredUnits),
           tree.modelDescription.inputDescriptionsByName["ids"]?.multiArrayConstraint?.shape.map(\.intValue) == [
             1, width,
           ]
         {
           fast = tree
           for n in Set(config.sentenceWidths ?? []).sorted() where n > width && n <= config.promptSlots {
-            if let m = try? function("tree\(n)"),
+            if let m = try? function(modelURL, "tree\(n)", preferredUnits),
               m.modelDescription.inputDescriptionsByName["ids"]?.multiArrayConstraint?.shape.map(\.intValue) == [1, n]
             {
               sentences.append((n, m))
@@ -168,10 +168,34 @@ public final class GenmaiCoreMLModel {
     let tokenizer = try GenmaiTokenizer(url: directory.appending(path: "tokenizer.json"))
     let modelConfig = try JSONDecoder().decode(
       GenmaiConfig.self, from: Data(contentsOf: directory.appending(path: "config.json")))
-    return try GenmaiCoreMLModel(
-      config: config, tokenizer: tokenizer, modelConfig: modelConfig, prefill: prefill, decode: decode, fast: fast,
-      sentences: sentences,
-      loadSeconds: Date().timeIntervalSince(start))
+    func decoder(_ units: MLComputeUnits) throws -> GenmaiCoreMLModel {
+      try GenmaiCoreMLModel(
+        config: config, tokenizer: tokenizer, modelConfig: modelConfig,
+        prefill: packages.map { try function($0, "prefill", units) },
+        decode: packages.map { try function($0, "decode", units) },
+        fast: fast, sentences: sentences, loadSeconds: Date().timeIntervalSince(start))
+    }
+
+    // A successful Core ML load does not guarantee correct KV state updates.
+    // Probe prefill AND decode independently of the stateless tree used for
+    // short inputs. Explicit compute units are kept for CLI diagnostics.
+    let preferred = try decoder(preferredUnits)
+    if computeUnits != nil || (try? preferred.checkStatefulSearch()) == true { return preferred }
+    try Task.checkCancellation()
+    let fallback = try decoder(.cpuAndGPU)
+    guard try fallback.checkStatefulSearch() else {
+      throw GenmaiError.badModel("Core ML stateful conversion failed its self-test")
+    }
+    return fallback
+  }
+
+  private func checkStatefulSearch() throws -> Bool {
+    defer { clearPromptCache() }
+    let prompt = GenmaiPrompt.ids(tokenizer, reading: "にほんご", context: "")
+    let output = try search(
+      prompt: prompt, accepted: [], firstLogProbs: nil, prefixScore: 0, beams: 1, maxNew: 8,
+      minLen: 0, offset: 0, floor: -.infinity, draftContext: nil, constraint: nil, initial: [], useTree: false)
+    return output.first?.text == "日本語"
   }
 
   private init(
@@ -323,10 +347,9 @@ public final class GenmaiCoreMLModel {
 
   /// Recompute a small tree in one stateless pass. Nodes are ordered
   /// parent-first. Negative parent indices begin independent sequences.
-  private func predictTree(_ model: MLModel, ids: [Int32], parents: [Int], width: Int? = nil) throws
+  private func predictTree(_ model: MLModel, ids: [Int32], parents: [Int], width n: Int) throws
     -> any MLFeatureProvider
   {
-    let n = width ?? fastWidth
     let tokens = try Self.array([1, n], .int32)
     let pos = try Self.array([1, n], .int32)
     let mask = try Self.array([n, n], .float16)
@@ -351,9 +374,9 @@ public final class GenmaiCoreMLModel {
 
   /// Split a wide frontier across predictions as needed. A single path
   /// always fits because tree search is selected using the maximum length.
-  private func treeLogits(_ model: MLModel, prompt: [Int32], paths: [[Int32]], live: [Int]) throws -> [Float] {
+  private func treeLogits(prompt: [Int32], paths: [[Int32]], live: [Int]) throws -> [Float] {
     var logits = [Float](repeating: -.infinity, count: paths.count * vocabSize)
-    let limit = sentenceModels.first?.width ?? fastWidth
+    let limit = maxTreeWidth
     var pending = live[...]
     while !pending.isEmpty {
       try Task.checkCancellation()
@@ -377,8 +400,8 @@ public final class GenmaiCoreMLModel {
         pending = pending.dropFirst()
       }
       guard !leaves.isEmpty else { throw GenmaiError.badModel("tree path too long") }
-      let chosen = treeModel(for: ids.count)
-      let out = try predictTree(chosen?.model ?? model, ids: ids, parents: parents, width: chosen?.width)
+      guard let tree = treeModel(for: ids.count) else { throw GenmaiError.badModel("tree unavailable") }
+      let out = try predictTree(tree.model, ids: ids, parents: parents, width: tree.width)
       let a = try Self.logitsArray(out)
       a.withUnsafeBytes { bytes in
         let lp = bytes.bindMemory(to: Float.self)
@@ -621,7 +644,7 @@ public final class GenmaiCoreMLModel {
 
     // Split small paths into stateless batches. Keep large paths together
     // on the stateful model so their long shared prefix is evaluated once.
-    let largest = sentenceModels.last?.width ?? fastWidth
+    let largest = maxTreeWidth
     let limit = inputs.allSatisfy({ $0.prompt.count + $0.output.count <= largest }) ? largest : capacity
     for (i, input) in inputs.enumerated() {
       let room = capacity - input.output.count
@@ -734,6 +757,11 @@ public final class GenmaiCoreMLModel {
       return ids
     }
 
+    // Pick the execution path once per prompt. A cached draft must not
+    // switch a short search from the stateless tree to the KV decoder.
+    let limit = maxTreeWidth
+    let useTree = prompts.map { $0.count + maxNew <= limit && maxNew <= limit / 2 }
+
     // Draft verification: the longest prefix accepted by every context starts all searches.
     var draftStates = Array(repeating: [GenmaiConstraint.State([0])], count: groupCount)
     var start = 0
@@ -743,7 +771,22 @@ public final class GenmaiCoreMLModel {
       var sums: [[Float]] = []
       var rows: [[[Float]]] = []
       for g in 0..<groupCount {
-        let r = try prefill(prompts[g] + draftTokens[g], outputsFrom: prompts[g].count - 1)
+        let ids = prompts[g] + draftTokens[g]
+        let from = prompts[g].count - 1
+        let r: [[Float]]
+        if useTree[g], let tree = treeModel(for: ids.count) {
+          let started = Date()
+          let out = try predictTree(tree.model, ids: ids, parents: ids.indices.map { $0 - 1 }, width: tree.width)
+          let a = try Self.logitsArray(out)
+          r = a.withUnsafeBytes { bytes in
+            let lp = bytes.bindMemory(to: Float.self)
+            return (from..<ids.count).map { Array(lp[($0 * vocabSize)..<(($0 + 1) * vocabSize)]) }
+          }
+          promptTokensPrefilled += ids.count
+          prefillSeconds += Date().timeIntervalSince(started)
+        } else {
+          r = try prefill(ids, outputsFrom: from)
+        }
         sums.append(GenmaiDraftStore.accept(draftTokens[g], margin: draftMargin) { Self.top2(r[$0]) })
         rows.append(r)
         try Task.checkCancellation()
@@ -784,7 +827,7 @@ public final class GenmaiCoreMLModel {
         prompt: prompts[g], accepted: Array(draftTokens[g].prefix(start)), firstLogProbs: firstLogProbs[g],
         prefixScore: prefixScores[g], beams: b, maxNew: maxNew, minLen: minLen, offset: offset, floor: floor,
         draftContext: groupCount == 1 ? contexts[0] : nil, constraint: constraint,
-        initial: constraint == nil ? [] : draftStates[g][start])
+        initial: constraint == nil ? [] : draftStates[g][start], useTree: useTree[g])
       results.append(res)
       if let bound {
         collected += res.map { GenmaiCandidate(text: bound.prefixes[g] + $0.text, score: offset + $0.score) }
@@ -815,23 +858,21 @@ public final class GenmaiCoreMLModel {
   private func search(
     prompt: [Int32], accepted: [Int32], firstLogProbs: [Float]?, prefixScore: Float, beams b: Int, maxNew: Int,
     minLen: Int, offset: Double, floor: Double, draftContext: String?, constraint: GenmaiConstraint?,
-    initial: GenmaiConstraint.State
+    initial: GenmaiConstraint.State, useTree: Bool
   ) throws -> [GenmaiCandidate] {
     let rows = config.rows
     let steps = config.outputSteps
     let start = accepted.count
     let ids = prompt + accepted
-    let limit = sentenceModels.first?.width ?? fastWidth
-    let tree = prompt.count + maxNew <= limit && maxNew <= limit / 2 && firstLogProbs == nil ? fast : nil
     var lp: [Float]
-    if let tree {
+    if let firstLogProbs {
+      if !useTree { _ = try prefill(ids) }
+      lp = firstLogProbs
+    } else if useTree {
       let started = Date()
-      lp = try treeLogits(tree, prompt: ids, paths: [[]], live: [0])
+      lp = try treeLogits(prompt: ids, paths: [[]], live: [0])
       prefillSeconds += Date().timeIntervalSince(started)
       promptTokensPrefilled += ids.count
-    } else if let firstLogProbs {
-      _ = try prefill(ids)
-      lp = firstLogProbs
     } else {
       lp = try prefill(ids, outputsFrom: ids.count - 1)[0]
     }
@@ -870,9 +911,9 @@ public final class GenmaiCoreMLModel {
       guard step < steps else { break }  // output slots exhausted
       let out: [Float]
       let base = step * rows
-      if let tree {
+      if useTree {
         let started = Date()
-        out = try treeLogits(tree, prompt: prompt, paths: seqs, live: live)
+        out = try treeLogits(prompt: prompt, paths: seqs, live: live)
         decodeSteps += 1
         decodeSeconds += Date().timeIntervalSince(started)
       } else {
