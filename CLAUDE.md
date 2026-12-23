@@ -436,16 +436,16 @@ table; use "…" and "ユーザー".
   dictionary, learning data, settings kept by default).
 - CI: `.github/workflows/ci.yml` builds every product and runs `swift test` on each push to main and on pull
   requests (release build with `-enable-testing`: debug tests took 45 minutes on the runner; code that must hold in
-  debug builds only is not checked there) (xcode-27 runner, the same Xcode as releases; the data sets are built and cached, model tests skip).
+  debug builds only is not checked there) (xcode-27 runner, default Xcode 27; the data sets are built and cached, model tests skip).
   The local Xcode can be newer than the runner's: code that compiles here can still fail there.
 - Releases: GitHub releases of subdiox/genmai-ime, tag vX.Y.Z (= `kProductVersion`; the first public release is
   1.0.0, earlier releases were removed), asset `Genmai.pkg` (the update check takes any `.pkg`), so
   `releases/latest/download/Genmai.pkg` is always the newest package.
   Bump `kProductVersion`, commit, push, then publish the release `vX.Y.Z` (github.com, or
   `Tools/make_release.sh --publish`, which tags and creates it); the GitHub Actions workflow
-  `.github/workflows/release.yml` (on `release: published`; xcode-27 runner, default Xcode 27) builds the data set
-  and the package with `Tools/make_installer_pkg.sh --release` and uploads `Genmai.pkg` to the release (a manual run
-  is a dry run that keeps the package as an artifact). Until the package is attached the update check skips the
+  `.github/workflows/release.yml` (on `release: published`) calls the single job in `.github/workflows/ci.yml`.
+  After CI passes, that same runner signs and notarizes with `Tools/make_installer_pkg.sh --release` and
+  attaches `Genmai.pkg`. Manual CI runs only run checks. Until the package is attached the update check skips the
   release. **Signing / notarization** (`--release`): the three bundles are signed with "Developer ID Application"
   (`CODESIGN_IDENTITY`, hardened runtime, timestamp, inside out), the package with "Developer ID Installer"
   (`PKG_SIGN_IDENTITY`, productsign), then `notarytool submit --wait` (API key `ASC_API_KEY_*` in CI, keychain

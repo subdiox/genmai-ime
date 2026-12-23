@@ -1,12 +1,7 @@
-# Builds every product (also the iOS app and keyboard for the simulator) and runs the tests on each push to main and on pull requests, with the same Xcode as the
-# release workflow (the oldest supported toolchain is where compile errors show up first), and checks
-# swift-format (.swift-format; any finding fails). Tests that need the AI
-# model skip (it is not downloaded here); the data sets are built with genmai-datagen and cached; the
-# optimized one the iOS app bundles is downloaded (Tools/fetch_dictionary.sh).
-# The tests run in a release build with testing enabled: debug code is ~20x slower and the tests took 45 minutes on
-# the runner. The caches are saved even when a step fails (a failing run must not make the next one start over);
-# the build cache keeps the dependencies' objects, the package's own modules are rebuilt because the checkout gives
-# every source a new mtime.
+# Main, PR and manual runs test only. The release caller uses the same
+# runner for validation, tests, the simulator build and distribution.
+# Model-backed tests skip when model files are absent. Keep the test build
+# separate from the distribution build because tests use -enable-testing.
 name: CI
 
 on:
@@ -14,10 +9,26 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    secrets:
+      DEVELOPER_ID_P12_BASE64:
+        required: false
+      DEVELOPER_ID_P12_PASSWORD:
+        required: false
+      DEVELOPER_ID_INSTALLER_P12_BASE64:
+        required: false
+      DEVELOPER_ID_INSTALLER_P12_PASSWORD:
+        required: false
+      ASC_API_KEY_BASE64:
+        required: false
+      ASC_API_KEY_ID:
+        required: false
+      ASC_API_ISSUER_ID:
+        required: false
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.event_name == 'release' && 'release' || 'ci' }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'release' }}
 
 jobs:
   build-and-test:
@@ -25,6 +36,17 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify release tag
+        if: github.event_name == 'release' && github.event.action == 'published'
+        run: |
+          VERSION=$(sed -n 's/.*kProductVersion = "\(.*\)"/\1/p' Sources/GenmaiBase/VersionDef.swift)
+          if [[ -z "$VERSION" || "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match kProductVersion $VERSION"
+            exit 1
+          fi
 
       - name: Mozc sources (dictionary data)
         id: mozc
@@ -78,7 +100,7 @@ jobs:
         run: swift build --build-path .build-ci -c release -Xswiftc -enable-testing --build-tests
 
       - name: Save build cache
-        if: always() && steps.build-cache.outputs.cache-hit != 'true'
+        if: always() && steps.build-cache.outputs.cache-primary-key != '' && steps.build-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -96,3 +118,69 @@ jobs:
           xcodebuild -project iOS/Genmai.xcodeproj -scheme Genmai -destination 'generic/platform=iOS Simulator' \
             -derivedDataPath .build-ci/ios -clonedSourcePackagesDirPath .build-ci/ios-packages \
             CODE_SIGNING_ALLOWED=NO build -quiet
+
+      - name: SwiftPM cache
+        if: github.event_name == 'release' && github.event.action == 'published'
+        uses: actions/cache@v4
+        with:
+          path: |
+            .build-bundle/checkouts
+            .build-bundle/repositories
+          key: spm-${{ runner.os }}-${{ hashFiles('Package.resolved') }}
+
+      - name: Import signing certificates
+        if: github.event_name == 'release' && github.event.action == 'published'
+        env:
+          P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          INSTALLER_P12_BASE64: ${{ secrets.DEVELOPER_ID_INSTALLER_P12_BASE64 }}
+          INSTALLER_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_INSTALLER_P12_PASSWORD }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          import_p12() {
+            echo "$1" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+            security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN_PATH" -P "$2" \
+              -T /usr/bin/codesign -T /usr/bin/productsign
+            rm "$RUNNER_TEMP/cert.p12"
+          }
+          import_p12 "$P12_BASE64" "$P12_PASSWORD"
+          if [[ -n "$INSTALLER_P12_BASE64" ]]; then
+            import_p12 "$INSTALLER_P12_BASE64" "$INSTALLER_P12_PASSWORD"
+          fi
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v "$KEYCHAIN_PATH" | sed 's/[0-9A-F]\{40\}/<sha1>/'
+          for identity in "Developer ID Application" "Developer ID Installer"; do
+            if ! security find-identity -v "$KEYCHAIN_PATH" | grep -qF "\"$identity:"; then
+              echo "::error::no \"$identity\" identity in the signing secrets"
+              exit 1
+            fi
+          done
+
+      - name: Installer package (signed and notarized)
+        if: github.event_name == 'release' && github.event.action == 'published'
+        env:
+          API_KEY_BASE64: ${{ secrets.ASC_API_KEY_BASE64 }}
+          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+        run: |
+          export ASC_API_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
+          echo "$API_KEY_BASE64" | base64 --decode > "$ASC_API_KEY_PATH"
+          Tools/make_installer_pkg.sh --release
+          shasum -a 256 build/Genmai.pkg
+
+      - name: Upload to the release
+        if: github.event_name == 'release' && github.event.action == 'published'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" build/Genmai.pkg --clobber
+
+      - name: Remove the signing keychain and the API key
+        if: always() && github.event_name == 'release' && github.event.action == 'published'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/AuthKey.p8" "$RUNNER_TEMP/cert.p12"

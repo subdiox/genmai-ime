@@ -1,132 +1,22 @@
-# Builds, signs and notarizes the installer package and attaches it to a GitHub release.
-#
-# - Publish a release (tag vX.Y.Z = kProductVersion in Sources/GenmaiBase/VersionDef.swift; on github.com or with
-#   `Tools/make_release.sh --publish`): this workflow builds Genmai.pkg with the bundles signed with Developer ID
-#   Application (hardened runtime) and the package signed with Developer ID Installer, notarizes and staples it and
-#   uploads it to the release. The IME's update check (GenmaiAppRelease.latest) only takes releases with a .pkg
-#   asset, so it sees the release once the package is there. The asset name has no version, so
-#   https://github.com/subdiox/genmai-ime/releases/latest/download/Genmai.pkg is always the newest package.
-# - Run the workflow by hand (Actions › Release › Run workflow) to build, sign and notarize the package without a
-#   release (a dry run); the package is kept as a workflow artifact.
-#
-# Secrets (pushed by `signing-secrets sync subdiox/genmai-ime`):
-#   DEVELOPER_ID_P12_BASE64 / DEVELOPER_ID_P12_PASSWORD   .p12 with the Developer ID Application certificate and key
-#   DEVELOPER_ID_INSTALLER_P12_BASE64 / DEVELOPER_ID_INSTALLER_P12_PASSWORD
-#                                                         .p12 with the Developer ID Installer certificate and key
-#                                                         (may be left out if the first .p12 holds both identities)
-#   ASC_API_KEY_BASE64 / ASC_API_KEY_ID / ASC_API_ISSUER_ID  App Store Connect team API key (.p8) for notarytool
+# Only published releases grant the shared job upload access and signing secrets.
+# This caller does not allocate a runner.
 name: Release
 
 on:
   release:
     types: [published]
-  workflow_dispatch:
 
 permissions:
   contents: write
 
-concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
-  package:
-    runs-on: xcode-27
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Mozc sources (dictionary data)
-        run: git submodule update --init --depth 1 Vendor/mozc
-
-      - name: Xcode
-        run: |
-          sw_vers
-          xcode-select -p
-          xcodebuild -version
-          swift --version
-
-      - name: Version
-        id: version
-        run: |
-          VERSION=$(sed -n 's/.*kProductVersion = "\(.*\)"/\1/p' Sources/GenmaiBase/VersionDef.swift)
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          if [[ "$GITHUB_EVENT_NAME" == release && "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match kProductVersion $VERSION"
-            exit 1
-          fi
-
-      - name: SwiftPM cache
-        uses: actions/cache@v4
-        with:
-          path: |
-            .build-bundle/checkouts
-            .build-bundle/repositories
-          key: spm-${{ runner.os }}-${{ hashFiles('Package.resolved') }}
-
-      - name: Data set (the optimized set from Hugging Face, pinned in Tools/fetch_dictionary.sh)
-        run: Tools/fetch_dictionary.sh
-
-      - name: Import signing certificates
-        env:
-          P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
-          P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
-          INSTALLER_P12_BASE64: ${{ secrets.DEVELOPER_ID_INSTALLER_P12_BASE64 }}
-          INSTALLER_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_INSTALLER_P12_PASSWORD }}
-        run: |
-          KEYCHAIN_PATH="$RUNNER_TEMP/signing.keychain-db"
-          KEYCHAIN_PASSWORD="$(uuidgen)"
-          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
-          import_p12() {
-            echo "$1" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-            security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN_PATH" -P "$2" \
-              -T /usr/bin/codesign -T /usr/bin/productsign
-            rm "$RUNNER_TEMP/cert.p12"
-          }
-          import_p12 "$P12_BASE64" "$P12_PASSWORD"
-          if [[ -n "$INSTALLER_P12_BASE64" ]]; then
-            import_p12 "$INSTALLER_P12_BASE64" "$INSTALLER_P12_PASSWORD"
-          fi
-          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH" > /dev/null
-          security list-keychains -d user -s "$KEYCHAIN_PATH" $(security list-keychains -d user | tr -d '"')
-          security find-identity -v "$KEYCHAIN_PATH" | sed 's/[0-9A-F]\{40\}/<sha1>/'
-          for identity in "Developer ID Application" "Developer ID Installer"; do
-            if ! security find-identity -v "$KEYCHAIN_PATH" | grep -qF "\"$identity:"; then
-              echo "::error::no \"$identity\" identity in the signing secrets"
-              exit 1
-            fi
-          done
-
-      - name: Installer package (signed and notarized)
-        env:
-          API_KEY_BASE64: ${{ secrets.ASC_API_KEY_BASE64 }}
-          ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
-          ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
-        run: |
-          export ASC_API_KEY_PATH="$RUNNER_TEMP/AuthKey.p8"
-          echo "$API_KEY_BASE64" | base64 --decode > "$ASC_API_KEY_PATH"
-          Tools/make_installer_pkg.sh --release
-          shasum -a 256 build/Genmai.pkg
-
-      - name: Keep the package (manual runs)
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
-        with:
-          name: Genmai-${{ steps.version.outputs.version }}
-          path: build/Genmai.pkg
-
-      - name: Upload to the release
-        if: github.event_name == 'release'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" build/Genmai.pkg --clobber
-
-      - name: Remove the signing keychain and the API key
-        if: always()
-        run: |
-          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
-          rm -f "$RUNNER_TEMP/AuthKey.p8"
+  release:
+    uses: ./.github/workflows/ci.yml
+    secrets:
+      DEVELOPER_ID_P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+      DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+      DEVELOPER_ID_INSTALLER_P12_BASE64: ${{ secrets.DEVELOPER_ID_INSTALLER_P12_BASE64 }}
+      DEVELOPER_ID_INSTALLER_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_INSTALLER_P12_PASSWORD }}
+      ASC_API_KEY_BASE64: ${{ secrets.ASC_API_KEY_BASE64 }}
+      ASC_API_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+      ASC_API_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}

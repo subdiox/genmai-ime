@@ -81,8 +81,9 @@ two leading contexts between chunks. Older packages continue to use the previous
 Update `kProductVersion` in [VersionDef.swift](Sources/GenmaiBase/VersionDef.swift) and the marketing
 version in [project.yml](iOS/project.yml). Commit and push, then publish a GitHub release tagged
 `vX.Y.Z` at that commit. Alternatively, use `Tools/make_release.sh --publish --notes <file>`.
-Publishing triggers the [release workflow](.github/workflows/release.yml), which signs, notarizes and
-attaches `Genmai.pkg`. Check the asset before announcing availability. Compatible model tags are
+Publishing triggers the [release workflow](.github/workflows/release.yml), which calls the
+[CI job](.github/workflows/ci.yml). Once all checks pass, the same runner signs, notarizes and
+attaches `Genmai.pkg`. Pushes, pull requests and manual CI runs only run checks. Check the asset before announcing availability. Compatible model tags are
 published separately on Hugging Face.
 
 ## Third-party notices
