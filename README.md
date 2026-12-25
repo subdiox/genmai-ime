@@ -1,7 +1,7 @@
 # Genmai
 
-Genmai (玄米) is a Japanese input method for macOS and a keyboard for iOS. It converts kana to kanji
-on your device using a Swift port of [Mozc](https://github.com/google/mozc). The included dictionary
+Genmai (玄米) is a Japanese input method for macOS. It converts kana to kanji on your Mac
+using a Swift port of [Mozc](https://github.com/google/mozc). The included dictionary
 works offline, with no model download or account required.
 
 Optional **AI conversion** uses the text before the cursor and entries in your dictionary to suggest
@@ -74,15 +74,6 @@ On Mac, open **Settings → Conversion** to control learning or clear personaliz
 - **Settings → Updates** lets you check for new versions and manage automatic update checks.
 - **Settings → General → Uninstall Genmai…** lets you choose which settings, dictionaries, learning data
   and model files to remove.
-
-## iOS keyboard
-
-The iOS app and keyboard extension require iOS 18 or later. [Build and install the app with Xcode](DEVELOPMENT.md#ios),
-then go to **Settings → General → Keyboard → Keyboards → Add New Keyboard…** and choose **Genmai**.
-Choose a 12-key layout with flick or toggle input, or use QWERTY romaji.
-
-Enable **Allow Full Access** for Genmai to share settings, the user dictionary and the downloaded model
-with the keyboard, keep learned conversions and enable haptics. Manage the model in the Genmai app’s AI settings.
 
 ## Development and credits
 
