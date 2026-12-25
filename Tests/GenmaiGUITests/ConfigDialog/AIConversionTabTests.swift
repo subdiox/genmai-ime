@@ -20,22 +20,19 @@ import Testing
 
   @Test func loadsEditsAndSavesWithTheConfig() throws {
     let dir = TempDir()
-    try AIConversionSettings(enabled: false, timeoutMilliseconds: 500, candidateCount: 3).save(to: dir.settings)
+    try AIConversionSettings(enabled: false, candidateCount: 3).save(to: dir.settings)
     let client = ConfigDialogMockClient()
     let model = ConfigDialogModel(client: client, aiSettingsURL: dir.settings)
-    #expect(model.aiValues.timeoutMilliseconds == 500)
     #expect(model.aiValues.candidateCount == 3)
     #expect(!model.hasPendingChanges)
 
     model.aiValues.enabled = true
-    model.aiValues.timeoutMilliseconds = 0
-    model.aiValues.draftBeams = 3
+    model.aiValues.candidateCount = 4
     #expect(model.hasPendingChanges)
     model.apply()
     let saved = AIConversionSettings.load(from: dir.settings)
     #expect(saved.enabled)
-    #expect(saved.timeoutMilliseconds == 0)
-    #expect(saved.draftBeams == 3)
+    #expect(saved.candidateCount == 4)
     // SET_CONFIG is still sent: that is what makes the IME reload (and re-read the AI settings).
     #expect(client.setConfigCalls.count == 1)
   }
@@ -50,7 +47,7 @@ import Testing
 
   @Test func resetToDefaultsDisablesAI() throws {
     let dir = TempDir()
-    try AIConversionSettings(enabled: true, timeoutMilliseconds: 1000).save(to: dir.settings)
+    try AIConversionSettings(enabled: true).save(to: dir.settings)
     let model = ConfigDialogModel(client: ConfigDialogMockClient(), aiSettingsURL: dir.settings)
     model.performResetToDefaults()
     #expect(model.aiValues == AIConversionSettings())
@@ -268,8 +265,6 @@ import Testing
   }
 
   @Test func pickerItems() {
-    #expect(ConfigDialogModel.aiTimeoutItems.starts(with: [0, 15, 30, 50]))
-    #expect(ConfigDialogModel.aiTimeoutItems.contains(AIConversionSettings.defaultTimeoutMilliseconds))
     #expect(ConfigDialogModel.aiCandidatePickerItems.map(\.0) == Array(AIConversionSettings.candidateCountRange))
   }
 }

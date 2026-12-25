@@ -4,6 +4,16 @@ import Testing
 @testable import GenmaiAI
 
 @Suite struct GenmaiSearchTests {
+  @Test func verificationPredictionRequiresMatchingContextAndSpareSlots() {
+    let hint = VerificationHint(context: "朝", reading: "あめ", original: [1, 2, 3], corrected: [1, 5, 3])
+    let branch = hint.branch(context: "朝", reading: "あめが", draft: [1, 2, 4, 6], room: 3)
+    #expect(branch?.fork == 1)
+    #expect(branch?.tail == [5, 4, 6])
+    #expect(hint.branch(context: "夕", reading: "あめが", draft: [1, 2, 3], room: 3) == nil)
+    #expect(hint.branch(context: "朝", reading: "あき", draft: [1, 2, 3], room: 3) == nil)
+    #expect(hint.branch(context: "朝", reading: "あめが", draft: [1, 2, 4, 6], room: 2) == nil)
+  }
+
   @Test func draftAcceptance() {
     // rows: (best token, its log-prob, second best log-prob) after the prompt and after each draft token
     let rows: [(Int32, Float, Float)] = [(7, -0.1, -3.0), (8, -0.2, -2.5), (9, -0.5, -1.0), (4, -0.1, -5)]
@@ -124,6 +134,37 @@ struct GenmaiCoreMLModelTests {
     #expect(try model.convert(reading, options: options).map(\.text) == [text])
     model.dictionaryDraft = nil
     #expect(try model.verifiedSentence(reading, context: "", options: options) == nil)
+  }
+
+  @Test func reuseMatchesColdVerificationAndBeamSearch() async throws {
+    let model = try await GenmaiCoreMLModel.load(directory: GenmaiTestPaths.modelDirectory)
+    guard model.hasSentenceModels else { return }
+    let options = GenmaiOptions(beams: model.config.rows)
+    let reading = "きょうはいいてんきですね"
+    let text = "今日はいい天気ですね"
+    model.lattice = { key in
+      var edges = [[(end: Int, text: String)]](repeating: [], count: key.count)
+      edges[0] = [(key.count, text)]
+      return edges
+    }
+    // A forced correction at the last token is predicted on the next call.
+    let ids = model.tokenizer.encode(text)
+    let seed = try #require(
+      ["よ", "な", "か", "が", "の", "。"].map { String(text.dropLast()) + $0 }.first {
+        let tokens = model.tokenizer.encode($0)
+        return tokens.count == ids.count && tokens.dropLast() == ids.dropLast()
+      })
+    model.dictionaryDraft = { _ in seed }
+    let cold = try model.verifiedSentence(reading, context: "", options: options)
+    let warm = try model.verifiedSentence(reading, context: "", options: options)
+    #expect(cold?.first?.text == text)
+    #expect(warm == cold)
+    #expect(model.verificationHits == 1)
+    let beam = try model.genBatch(reading, contexts: [""], beams: options.beams)
+    #expect(model.fallbackHits == 1)
+    model.clearPromptCache()
+    #expect(try model.genBatch(reading, contexts: [""], beams: options.beams) == beam)
+    #expect(model.fallbackHits == 1)
   }
 
   @Test func draftsAreVerified() async throws {

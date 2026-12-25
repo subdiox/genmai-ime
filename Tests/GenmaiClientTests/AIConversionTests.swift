@@ -60,7 +60,7 @@ final class FakeAugmenter: ConversionAugmenter, Sendable {
   }
   func resultInfo(reading: String, context: String) -> AIResultInfo? {
     readyResult(reading: reading, context: context, maxResults: 1) == nil
-      ? nil : AIResultInfo(latency: .milliseconds(1), exact: false)
+      ? nil : AIResultInfo(latency: .milliseconds(1))
   }
   func setDictionaryAdvice(_ advice: AIDictionaryAdvice?) {
     lock.withLock { $0.advice = advice }
@@ -214,6 +214,26 @@ func conversionRequest() -> ConversionRequest {
 // MARK: - Merging
 
 @Suite struct AIConversionMergerTests {
+  @Test func literalScriptPairDoesNotDisplaceKanji() {
+    let segments = makeSegments([("へんしん", ["返信", "変身", "へんしん", "ヘンシン"]), ("するとしたら", ["するとしたら"])])
+    AIConversionMerger.apply(
+      ["へんしん", "ヘンシン", "返信", "変身"].map { $0 + "するとしたら" }, to: segments,
+      request: conversionRequest(), converter: ResizingConverterStub(), maxCandidates: 5)
+    let first = segments.conversionSegment(0)
+    #expect(tops(segments) == ["返信", "するとしたら"])
+    #expect(first.candidate(1).value == "変身")
+    #expect(first.candidate(2).description != "AI")
+    #expect(first.candidate(3).description != "AI")
+  }
+
+  @Test func singleKatakanaWinnerIsPreserved() {
+    let segments = makeSegments([("かめら", ["亀ら", "カメラ"])])
+    AIConversionMerger.apply(
+      ["カメラ", "亀ら"], to: segments, request: conversionRequest(), converter: ResizingConverterStub(),
+      maxCandidates: 5)
+    #expect(tops(segments) == ["カメラ"])
+  }
+
   @Test func putsTheAITopFirstAndMarksIt() {
     let segments = makeSegments([("はしを", ["箸を", "橋を"]), ("わたりはじめた", ["わたり始めた", "渡り始めた"])])
     let outcome = AIConversionMerger.apply(
@@ -421,18 +441,18 @@ func conversionRequest() -> ConversionRequest {
     try SystemUtil.withTempUserProfile { dir in
       #expect(AIConversionSettings.fileURL.path == URL(filePath: dir).appending(path: "ai_conversion.json").path)
       #expect(AIConversionSettings.load() == AIConversionSettings())
-      let s = AIConversionSettings(enabled: true, timeoutMilliseconds: 500, candidateCount: 3, modelDirectory: "/m")
+      let s = AIConversionSettings(enabled: true, candidateCount: 3, modelDirectory: "/m")
       try s.save()
       #expect(AIConversionSettings.load() == s)
       let json = try String(contentsOf: AIConversionSettings.fileURL, encoding: .utf8)
-      #expect(json.contains("\"timeout_ms\" : 500"))
+      #expect(!json.contains("timeout_ms"))
+      #expect(!json.contains("draft_beams"))
     }
   }
 
   @Test func defaultsAndSanitizing() throws {
     let d = AIConversionSettings()
     #expect(!d.enabled)
-    #expect(d.timeoutMilliseconds == 30)
     #expect(d.candidateCount == 5)
     #expect(d.resolvedModelDirectory == AIConversionSettings.defaultModelDirectory(for: .small))
     #expect(d.resolvedModelDirectory.lastPathComponent == "genmai-90M")
@@ -441,15 +461,11 @@ func conversionRequest() -> ConversionRequest {
     #expect(overridden.resolvedModelDirectory.path == "/tmp/m")
     let decoded = try JSONDecoder().decode(
       AIConversionSettings.self,
-      from: Data(#"{"enabled": true, "timeout_ms": -1, "future": 3, "model_directory": ""}"#.utf8))
+      from: Data(#"{"enabled": true, "timeout_ms": 0, "draft_beams": 1, "future": 3, "model_directory": ""}"#.utf8))
     #expect(decoded.enabled)
     #expect(decoded.modelDirectory == nil)
-    #expect(decoded.sanitized.timeoutMilliseconds == AIConversionSettings.timeoutRange.lowerBound)
     #expect(decoded.candidateCount == 5)
-    #expect(decoded.draftBeams == 2)
-    #expect(AIConversionSettings(draftBeams: 0).sanitized.draftBeams == 1)
-    #expect(AIConversionSettings(draftBeams: 6).sanitized.draftBeams == 5)
-    let custom = AIConversionSettings(timeoutMilliseconds: 0, draftBeams: 3)
+    let custom = AIConversionSettings(candidateCount: 3)
     #expect(try JSONDecoder().decode(AIConversionSettings.self, from: JSONEncoder().encode(custom)) == custom)
     #expect(decoded.readingCheck)
     let off = try JSONDecoder().decode(AIConversionSettings.self, from: Data(#"{"reading_check": false}"#.utf8))
@@ -747,7 +763,7 @@ final class SessionDriver {
 @MainActor
 @Suite(.serialized, .enabled(if: ossDataAvailable, "Data/genmai.data is missing (run Tools/build_data.sh)"))
 struct AIConversionHookTests {
-  static let enabled = AIConversionSettings(enabled: true, timeoutMilliseconds: 1000)
+  static let enabled = AIConversionSettings(enabled: true)
 
   /// The output without the session id (each backend numbers its sessions independently).
   static func strip(_ output: Output?) -> Output? {
@@ -756,9 +772,11 @@ struct AIConversionHookTests {
     return output
   }
 
-  func makeAI(_ augmenter: FakeAugmenter, settings: AIConversionSettings = enabled) -> (SessionDriver, AIConversionHook)
-  {
-    let hook = AIConversionHook(augmenter: augmenter, settings: settings)
+  func makeAI(
+    _ augmenter: FakeAugmenter, settings: AIConversionSettings = enabled,
+    stallLimit: Duration = .milliseconds(AIConversionHook.stallLimitMilliseconds)
+  ) -> (SessionDriver, AIConversionHook) {
+    let hook = AIConversionHook(augmenter: augmenter, settings: settings, stallLimit: stallLimit)
     return (SessionDriver(SessionHandlerBackend(aiHook: hook)), hook)
   }
 
@@ -848,8 +866,7 @@ struct AIConversionHookTests {
   @Test func zeroTimeoutOnlyUsesReadyResults() async throws {
     try await withScopedProfile {
       let fake = FakeAugmenter(["はしをわたりはじめた": ["橋を渡り始めた"]])
-      let settings = AIConversionSettings(enabled: true, timeoutMilliseconds: 0)
-      let (ai, hook) = makeAI(fake, settings: settings)
+      let (ai, hook) = makeAI(fake, stallLimit: .zero)
       ai.type("hashiwowatarihajimeta")
       var space = KeyEvent()
       space.specialKey = .space
@@ -860,9 +877,24 @@ struct AIConversionHookTests {
 
       let ready = FakeAugmenter([:])
       ready.lock.withLock { $0.results["はしをわたりはじめた\u{0}"] = ["橋を渡り始めた"] }
-      let (cached, _) = makeAI(ready, settings: settings)
+      let (cached, _) = makeAI(ready, stallLimit: .zero)
       #expect(SessionDriver.preedit(await cached.convert("hashiwowatarihajimeta")) == "橋を渡り始めた")
       #expect(ready.converted.isEmpty)
+    }
+  }
+
+  @Test func legacyWaitLimitDoesNotDiscardTheCompletedResult() async throws {
+    try await withScopedProfile {
+      let settings = try JSONDecoder().decode(
+        AIConversionSettings.self, from: Data(#"{"enabled":true,"timeout_ms":0,"draft_beams":1}"#.utf8))
+      let fake = FakeAugmenter { _, _ in
+        try await Task.sleep(for: .milliseconds(60))
+        return ["箸を渡り始めた"]
+      }
+      let (ai, hook) = makeAI(fake, settings: settings)
+      #expect(SessionDriver.preedit(await ai.convert("hashiwowatarihajimeta")) == "箸を渡り始めた")
+      #expect(hook.lastConversion?.timedOut == false)
+      #expect(fake.converted.count == 1)
     }
   }
 
@@ -872,7 +904,7 @@ struct AIConversionHookTests {
         try await Task.sleep(for: .seconds(5))
         return ["箸を渡り始めた"]
       }
-      let (ai, hook) = makeAI(fake, settings: AIConversionSettings(enabled: true, timeoutMilliseconds: 100))
+      let (ai, hook) = makeAI(fake, stallLimit: .milliseconds(100))
       let start = ContinuousClock.now
       let output = await ai.convert("hashiwowatarihajimeta")
       #expect(ContinuousClock.now - start < .seconds(2))
@@ -889,7 +921,7 @@ struct AIConversionHookTests {
         if reading == "はしをわたりはじめた" { try await Task.sleep(for: .seconds(5)) }
         return ["橋を渡り始めた"]
       }
-      let (ai, hook) = makeAI(fake, settings: AIConversionSettings(enabled: true, timeoutMilliseconds: 3000))
+      let (ai, hook) = makeAI(fake)
       ai.type("hashiwowatarihajimeta")
       let start = ContinuousClock.now
       #expect(SessionDriver.preedit(ai.special(.space)) == "橋をわたり始めた")
@@ -940,6 +972,26 @@ struct AIConversionHookTests {
       #expect(SessionDriver.segments(shrunk).count == 2)
       #expect(!SessionDriver.preedit(shrunk).contains("わ早"))
     }
+  }
+
+  @Test func onlyCommittedContextIsLimitedTo64Characters() {
+    let fake = FakeAugmenter { _, _ in [] }
+    let hook = AIConversionHook(augmenter: fake, settings: Self.enabled)
+    let preceding = String(repeating: "長い文章。", count: 24)
+    hook.noteSurroundingText(preceding)
+    var input = Input()
+    input.type = .sendKey
+    hook.willEvaluate(input)
+    #expect(hook.context() == String(preceding.suffix(64)))
+    var commit = Output()
+    commit.result.value = "確定"
+    hook.didEvaluate(input, commit)
+    let reading = String(repeating: "きょうはいいてんき", count: 10)
+    var output = Output()
+    output.preedit.segment = [.with { $0.value = reading }, .with { $0.value = "ですね" }]
+    hook.didEvaluate(input, output)
+    #expect(fake.prepared.last?.context == String((preceding + "確定").suffix(64)))
+    #expect(fake.prepared.last?.reading == reading + "ですね")
   }
 
   @Test func passesTheLeftContextAndPreparesWhileTyping() async throws {
@@ -1068,9 +1120,19 @@ struct AIConversionHookTests {
     }
   }
 
-  /// Until the AI result for the extended composition is ready, the last AI suggestion stays on top, extended by
-  /// the kana typed since (the AI row does not disappear on every keystroke).
-  @Test func lastAISuggestionStaysUntilTheNextResult() async throws {
+  @Test func resultArrivingBeforeTheControllerSubscribesIsNotLost() async throws {
+    try await withScopedProfile {
+      let fake = FakeAugmenter { _, _ in [] }
+      let (ai, hook) = makeAI(fake)
+      _ = ai.type("hashiwowataru")
+      fake.lock.withLock { $0.results["はしをわたる\u{0}"] = ["箸を渡る"] }
+      let update = try #require(hook.suggestionUpdate())
+      #expect(await update.value)
+      #expect(hook.suggestionUpdate() == nil)
+    }
+  }
+
+  @Test func neverExtendsAnOldSuggestionWithUnconvertedKana() async throws {
     try await withScopedProfile {
       let fake = FakeAugmenter { _, _ in [] }
       fake.lock.withLock { $0.results["はしを\u{0}"] = ["端を"] }
@@ -1079,11 +1141,10 @@ struct AIConversionHookTests {
       #expect(Self.suggestions(first).first == "端を")
       let next = ai.type("wa")
       #expect(SessionDriver.preedit(next) == "はしをわ")
-      #expect(Self.suggestions(next).first == "端をわ")
-      #expect(next?.candidateWindow.candidate.first?.annotation.description_p.hasPrefix("AI") == true)
-      // A pending consonant does not remove it either.
+      #expect(Self.suggestions(next).first != "端をわ")
+      #expect(next?.candidateWindow.candidate.first?.annotation.description_p.hasPrefix("AI") != true)
       let pending = ai.type("t")
-      #expect(Self.suggestions(pending).first?.hasPrefix("端をわ") == true)
+      #expect(Self.suggestions(pending).first?.hasPrefix("端をわ") != true)
       // Deleting characters: nothing to extend.
       ai.special(.escape)
       ai.special(.escape)

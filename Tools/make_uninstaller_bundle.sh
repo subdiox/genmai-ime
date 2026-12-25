@@ -35,8 +35,8 @@ if [[ ! -f $UPSTREAM_SRC/mac/Uninstaller/Info.plist ]]; then
 fi
 
 echo "==> swift build -c $CONFIGURATION (GenmaiUninstaller)"
-swift build --package-path "$ROOT" --build-path "$BUILD_PATH" -c $CONFIGURATION --product GenmaiUninstaller
-BIN_DIR=$(swift build --package-path "$ROOT" --build-path "$BUILD_PATH" -c $CONFIGURATION --show-bin-path)
+swift build --arch arm64 --package-path "$ROOT" --build-path "$BUILD_PATH" -c $CONFIGURATION --product GenmaiUninstaller
+BIN_DIR=$(swift build --arch arm64 --package-path "$ROOT" --build-path "$BUILD_PATH" -c $CONFIGURATION --show-bin-path)
 
 echo "==> assembling $OUT"
 rm -rf "$OUT"

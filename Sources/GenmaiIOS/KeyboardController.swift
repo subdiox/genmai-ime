@@ -10,8 +10,7 @@
 //
 // AI conversion (the engine's `AIConversionHook`, as on macOS): a conversion key whose AI result is still in flight
 // waits for it (`conversionWait`, bounded by the timeout) before it is sent, and the keys typed meanwhile follow in
-// order; a result that arrives after the candidates were shown refreshes them (MOVE_CURSOR to the end re-runs the
-// suggestion, `suggestionUpdate`).
+// order. During composition the candidate bar waits for the final AI result while the marked text updates immediately.
 //
 // UIKit stays outside: the text field is a `KeyboardTextDocument` (UITextDocumentProxy in the extension, a fake
 // in tests), so this file builds and is tested on macOS.
@@ -255,34 +254,29 @@ public final class KeyboardController {
     return engine.backend.aiHook?.conversionWait(for: key)
   }
 
-  /// After a suggestion: when the AI result for the composition arrives later with a new top, the suggestion is
-  /// requested again (MOVE_CURSOR to the end changes nothing but the candidates).
-  private func scheduleSuggestionRefresh(_ output: Genmai_Commands_Output) {
+  private func presentCandidates(_ output: Genmai_Commands_Output) {
     suggestionRefresh?.cancel()
-    guard Self.canRefreshSuggestion(output), let update = engine.backend.aiHook?.suggestionUpdate() else { return }
-    let generation = outputGeneration
-    let preedit = output.preedit
-    suggestionRefresh = Task {
-      guard await update.value, !Task.isCancelled, generation == self.outputGeneration, !self.isWaitingForAI
-      else { return }
-      self.refreshSuggestion(preedit)
+    guard Self.canRefreshSuggestion(output), let update = engine.backend.aiHook?.suggestionUpdate() else {
+      updateCandidates(output)
+      return
     }
-  }
-
-  private func refreshSuggestion(_ preedit: Genmai_Commands_Preedit) {
-    // the engine restores the composer afterwards, so the last kana keeps toggling (the output's preedit says it
-    // does not: compare without that flag)
-    guard let output = engine.refreshSuggestion(cursor: preedit.cursor), output.consumed, !output.hasResult
-    else { return }
-    var shown = output.preedit
-    shown.isToggleable = preedit.isToggleable
-    guard shown == preedit else { return }
-    var result = Genmai_Commands_Command()
-    result.output = output
-    outputGeneration += 1
-    updateCandidates(result.output)
-    // the exact (refined) conversion may still replace the fast one after a typing pause
-    scheduleSuggestionRefresh(result.output)
+    candidates = []
+    focusedCandidateID = nil
+    let generation = outputGeneration
+    suggestionRefresh = Task { [weak self] in
+      let changed = await update.value
+      guard let self, !Task.isCancelled, generation == self.outputGeneration, !self.isWaitingForAI else { return }
+      guard changed, let refreshed = self.engine.refreshSuggestion(cursor: output.preedit.cursor),
+        refreshed.consumed, !refreshed.hasResult
+      else {
+        self.updateCandidates(output)
+        return
+      }
+      // MOVE_CURSOR temporarily ends toggling. The engine restores the composer.
+      var shown = refreshed.preedit
+      shown.isToggleable = output.preedit.isToggleable
+      self.updateCandidates(shown == output.preedit ? refreshed : output)
+    }
   }
 
   /// A composition with suggestions and the cursor at its end.
@@ -341,8 +335,7 @@ public final class KeyboardController {
       commit(output.result.value)
     }
     updatePreedit(output.preedit)
-    updateCandidates(output)
-    scheduleSuggestionRefresh(output)
+    presentCandidates(output)
     if output.preedit.isToggleable {
       isToggling = true
       togglingKey = sendingKey

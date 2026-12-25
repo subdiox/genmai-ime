@@ -1,6 +1,6 @@
 // genmai-cli session-eval: AI conversion through the real IME session layer.
 //
-//   genmai-cli session-eval [--plain-only] [--timeout-ms N] [--draft-beams N] [--candidates N] [--settle none|chunks|idle] [--limit N] [--errors]
+//   genmai-cli session-eval [--plain-only] [--mitsume-worker PATH --model DIR --settle idle [--mitsume-dictionary]] [--timeout-ms N] [--candidates N] [--settle none|chunks|idle] [--limit N] [--errors]
 //                           [--typing-ms N[,N...]] [--space-delay-ms N] [--out-dir DIR] [--profile-copy DIR]
 //                           [--trace] [--debug-log] [--no-reading-check] [--dictionary-weight W]
 //                           <anco-format set.json>...
@@ -137,6 +137,8 @@ final class SessionEvalRunner {
     }
     if let typingInterval {
       try? await clock.sleep(until: typingStart + typingInterval * (keys - 1) + spaceDelay)
+    } else if let mitsume = hook?.augmenter as? MitsumeAugmenter {
+      do { try await mitsume.settle() } catch { fail("Mitsume conversion failed: \(error)") }
     } else if settle != .none, let genmai = hook?.genmai, hook?.isEnabled == true {
       await genmai.waitForPreparation(speculation: settle == .idle)
     }
@@ -228,13 +230,14 @@ func runSessionEval(_ arguments: [String]) async {
     args.remove(at: i)
     return true
   }
-  let timeout = option("--timeout-ms").flatMap(Int.init) ?? AIConversionSettings.defaultTimeoutMilliseconds
-  guard let draftBeams = Int(option("--draft-beams") ?? String(AIConversionSettings.defaultDraftBeams)),
-    AIConversionSettings.draftBeamRange.contains(draftBeams)
-  else { fail("--draft-beams must be 1...5") }
+  let timeout = option("--timeout-ms").flatMap(Int.init) ?? AIConversionHook.stallLimitMilliseconds
   let candidates = option("--candidates").flatMap(Int.init) ?? AIConversionSettings.defaultCandidateCount
   let limit = option("--limit").flatMap(Int.init)
+  let worker = option("--mitsume-worker")
+  let preferDictionary = flag("--mitsume-dictionary")
+  if preferDictionary && worker == nil { fail("--mitsume-dictionary requires --mitsume-worker") }
   let plainOnly = flag("--plain-only")
+  if plainOnly && worker != nil { fail("--plain-only cannot evaluate Mitsume") }
   let outDir = option("--out-dir")
   let model = option("--model")
   guard let settle = SessionEvalRunner.Settle(rawValue: option("--settle") ?? "chunks") else {
@@ -253,7 +256,7 @@ func runSessionEval(_ arguments: [String]) async {
     option("--proposal-weight").flatMap(Double.init) ?? AIConversionSettings.defaultDictionaryProposalWeight
   if args.isEmpty {
     fail(
-      "usage: genmai-cli session-eval [--plain-only] [--timeout-ms N] [--draft-beams N] [--settle none|chunks|idle] [--typing-ms N[,N]] [--space-delay-ms N] [--errors] [--out-dir D] <set.json>..."
+      "usage: genmai-cli session-eval [--plain-only] [--mitsume-worker PATH --model DIR --settle idle [--mitsume-dictionary]] [--timeout-ms N] [--settle none|chunks|idle] [--typing-ms N[,N]] [--space-delay-ms N] [--errors] [--out-dir D] <set.json>..."
     )
   }
 
@@ -291,7 +294,7 @@ func runSessionEval(_ arguments: [String]) async {
   var aiRun: (SessionHandlerBackend, AIConversionHook)?
   if !plainOnly {
     var settings = AIConversionSettings(
-      enabled: true, timeoutMilliseconds: timeout, candidateCount: candidates, draftBeams: draftBeams,
+      enabled: true, candidateCount: candidates,
       readingCheck: readingCheck,
       dictionaryWeight: dictionaryWeight, dictionaryProposalWeight: proposalWeight,
       debugLog: debugLog)
@@ -300,23 +303,45 @@ func runSessionEval(_ arguments: [String]) async {
     } else if let e = ProcessInfo.processInfo.environment["GENMAI_MODEL_DIR"] {
       settings.modelDirectory = e
     }
-    let hook = AIConversionHook.makeGenmai(settings: settings)
     let loadStart = Date()
+    let hook: AIConversionHook
+    if let worker {
+      guard let model, settle == .idle, typingIntervals.isEmpty, (1...5).contains(candidates) else {
+        fail("--mitsume-worker requires --model DIR --settle idle, no typing intervals and 1...5 candidates")
+      }
+      do {
+        let augmenter = try MitsumeAugmenter(worker: worker, model: model, preferDictionary: preferDictionary)
+        hook = AIConversionHook(augmenter: augmenter, settings: settings)
+      } catch { fail("Cannot load Mitsume: \(error)") }
+    } else {
+      hook = AIConversionHook(
+        augmenter: GenmaiAugmenter(), settings: settings,
+        stallLimit: .milliseconds(min(max(timeout, 0), AIConversionHook.stallLimitMilliseconds)))
+    }
     await hook.genmai?.waitUntilLoaded()
     guard hook.augmenter.status == .ready else {
       fail("the AI model is not available: \(hook.augmenter.status) (\(settings.resolvedModelDirectory.path))")
     }
-    print(
-      String(
-        format: "AI model %@ ready in %.2f s; timeout %d ms, %d candidates, %d draft beams, %@",
-        settings.resolvedModelDirectory.path,
-        Date().timeIntervalSince(loadStart), settings.timeoutMilliseconds, settings.candidateCount, settings.draftBeams,
-        "settle \(settle.rawValue)"))
+    if worker != nil {
+      print(
+        "Mitsume \(settings.resolvedModelDirectory.path), dictionary spelling \(preferDictionary), reading check \(readingCheck)"
+      )
+      print("Idle accuracy only. SPACE latency and process memory exclude worker inference.")
+    } else {
+      print(
+        String(
+          format: "AI model %@ ready in %.2f s; stall limit %d ms, %d candidates, %@",
+          settings.resolvedModelDirectory.path,
+          Date().timeIntervalSince(loadStart), timeout, settings.candidateCount,
+          "settle \(settle.rawValue)"))
+    }
     let ai = SessionHandlerBackend(aiHook: hook)
     await hook.waitForReadingCheck()
-    print(
-      "reading check \(readingCheck ? "on" : "off"), dictionary weight \(dictionaryWeight), proposals \(proposalWeight)"
-    )
+    if worker == nil {
+      print(
+        "reading check \(readingCheck ? "on" : "off"), dictionary weight \(dictionaryWeight), proposals \(proposalWeight)"
+      )
+    }
     aiRun = (ai, hook)
   }
 
@@ -406,7 +431,7 @@ func runSessionEval(_ arguments: [String]) async {
           latencies.max() ?? 0))
       if mode.hasPrefix("ai") {
         print(
-          "   AI top used \(replaced), timed out \(timedOut), errors \(aiErrors); raw genmai top-1 correct (norm) \(rawCorrect), of which lost in the session \(rawCorrectLost.count)"
+          "   AI top used \(replaced), timed out \(timedOut), errors \(aiErrors); AI top-1 correct (norm) \(rawCorrect), of which lost in the session \(rawCorrectLost.count)"
         )
         if showErrors {
           for line in rawCorrectLost { print(line) }
@@ -418,13 +443,18 @@ func runSessionEval(_ arguments: [String]) async {
           for line in unreadableCorrect { print(line) }
         }
         let n = Double(count)
-        print(
-          String(
-            format:
-              "   result at SPACE: ready %d (%.1f%%), awaited %d, converted %d, not ready %d; model busy per key while typing %.1f ms (%.1f s total), per SPACE %.1f ms",
-            sources[.ready] ?? 0, Double(sources[.ready] ?? 0) / n * 100, sources[.awaited] ?? 0,
-            sources[.converted] ?? 0, sources[.notReady] ?? 0, busyTyping / Double(max(keyCount, 1)), busyTyping / 1000,
-            busyConversion / n))
+        if worker != nil {
+          print("   ready at SPACE: \(sources[.ready] ?? 0)/\(count)")
+        } else {
+          print(
+            String(
+              format:
+                "   result at SPACE: ready %d (%.1f%%), awaited %d, converted %d, not ready %d; model busy per key while typing %.1f ms (%.1f s total), per SPACE %.1f ms",
+              sources[.ready] ?? 0, Double(sources[.ready] ?? 0) / n * 100, sources[.awaited] ?? 0,
+              sources[.converted] ?? 0, sources[.notReady] ?? 0, busyTyping / Double(max(keyCount, 1)),
+              busyTyping / 1000,
+              busyConversion / n))
+        }
       }
       if preeditMismatch > 0 {
         print("   warning: \(preeditMismatch) items' preedit differs from the reading")

@@ -13,23 +13,17 @@
     }
     h1 { font-size: 20px; font-weight: 600; margin: 0 0 10px; }
     p { margin: 0 0 12px; }
-    ul, ol { margin: 0 0 12px; padding-left: 20px; }
-    li { margin: 0 0 8px; }
-    li::marker { color: -apple-system-secondary-label; }
-    strong { font-weight: 600; }
-    code { font: 12px ui-monospace, Menlo, monospace; }
-    .nowrap { white-space: nowrap; }
-    .note { color: -apple-system-secondary-label; font-size: 12px; }
+    h2 { font-size: 14px; font-weight: 600; margin: 14px 0 3px; }
+    strong, .modes { font-weight: 600; }
   </style>
 </head>
 <body>
-  <h1>Genmaiをインストールしました</h1>
-  <p>Genmaiを入力ソースに追加しました。日本語を入力するには：</p>
-  <ol>
-    <li><strong>いったんログアウトして、もう一度ログイン</strong>します。入力メニューにGenmaiが表示されるのはそのあとです。</li>
-    <li>メニューバーの入力メニューから<strong>「ひらがな (Genmai)」</strong>を選びます。<span class="nowrap">control＋スペースキー</span>や「かな」キーでも切り替えられます。</li>
-    <li>メニューにGenmaiがない場合は、システム設定 › キーボードを開き、入力ソースの<strong>「編集…」</strong>をクリックし、<strong>「＋」</strong>から日本語の<strong>Genmai</strong>を追加します。</li>
-  </ol>
-  <p class="note">変換の設定を変えたりAI変換をオンにしたりするには、Genmaiを選んだ状態で入力メニューから設定を開きます。</p>
+  <h1>5つの入力モードを自動登録</h1>
+  <p>Genmaiはインストール時に、次の5つをmacOSの入力ソースに自動登録します。</p>
+  <p class="modes">ひらがな・カタカナ・半角カナ・全角英数・英数</p>
+  <h2>日本語を入力するには</h2>
+  <p>メニューバーの入力メニューから<strong>「ひらがな (Genmai)」</strong>を選びます。ログアウトは不要です。</p>
+  <h2>入力モードが表示されない場合</h2>
+  <p>システム設定の「キーボード」で、入力ソースの「編集…」を開きます。「＋」から不足しているモードを追加してください。英数は「英語」、ほかの4つは「日本語」にあります。</p>
 </body>
 </html>

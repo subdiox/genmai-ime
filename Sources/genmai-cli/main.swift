@@ -13,10 +13,13 @@
 //       prefix after every character (the IME's speculation; "background" = those conversions).
 //       --no-kv-reuse disables the prompt KV cache (GenmaiOptions.reusePromptKV); --draft [--draft-margin M] enables
 //       draft-and-verify decoding (GenmaiOptions.draft).
+//   genmai-cli propose --mixed-beam 5x5,10x10 [--model DIR] [--data FILE] set.json
+//       dictionary candidates per span x beam width, with full-context scoring and Genmai proposals.
 //   genmai-cli propose --timing [--model DIR] [--data FILE] set.json ...
 //       single-shot conversion including dictionary proposals and contextual ranking; emits JSON lines.
 //   genmai-cli compare <ours.json> <reference.json>
 //       per-item parity: identical top-1 / identical n-best (texts) / max score difference.
+//   genmai-cli segment-eval [--model DIR] [--data FILE] [--top N] [--left K] [--contextual] set.json
 //   genmai-cli session-eval [--plain-only] [--timeout-ms N] [--settle none|chunks|idle] [--errors] [--out-dir DIR] <anco set.json>...
 //       types the readings through the IME session layer (SessionHandlerBackend) with AI conversion off and on
 //       and reports top-1 accuracy and conversion-key latency (see SessionEval.swift).
@@ -397,6 +400,13 @@ case "propose":
           texts, scores: scores, reading: reading, weight: weight, proposals: proposals, proposalWeight: proposalWeight)
       })
   }
+  if let settings = option("--mixed-beam") {
+    guard args.count == 1, weight > 0 else { fail("Mixed beam requires a dataset and dictionary") }
+    try await runMixedBeam(
+      args[0], data: dataPath, generator: c, scorer: scorer, options: options,
+      advice: advice(proposalWeights.first ?? 1), settings: settings)
+    break
+  }
   for arg in args {
     if arg.hasSuffix(".json") || arg.hasSuffix(".jsonl") {
       var hits = [Int](repeating: 0, count: proposalWeights.count + 1)
@@ -469,6 +479,9 @@ case "propose":
           cost.map(String.init) ?? "-", combined.map { String(format: "%.3f", $0) } ?? "-", t))
     }
   }
+
+case "segment-eval":
+  try await runSegmentEval()
 
 case "session-eval":
   await runSessionEval(args)

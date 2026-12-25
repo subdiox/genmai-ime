@@ -195,15 +195,26 @@ public final class AIDictionaryScorer: Sendable {
         if let old = best[to][rid], old.cost <= cost { return }
         best[to][rid] = (cost, back)
       }
+      // At this boundary, all tokens with the same left ID have the
+      // same cheapest predecessor. Keep the first on ties, as in relax.
+      var incoming: [UInt16: (cost: Int, rid: UInt16)] = [:]
       for w in words where w.keyLength > 0 && j + w.keyLength <= m {
-        let key = String(r[j..<(j + w.keyLength)])
-        for (rid, c) in states {
-          relax(
-            j + w.keyLength, w.rid, c.cost + connector.getTransitionCost(rid, w.lid) + w.cost,
-            Back(
-              from: j, rid: rid, value: String(w.value), key: key,
-              properNoun: w.user || posMatcher.isUniqueNoun(w.lid), user: w.user))
+        if incoming[w.lid] == nil {
+          var winner: (cost: Int, rid: UInt16)?
+          for (rid, c) in states {
+            let cost = c.cost + connector.getTransitionCost(rid, w.lid)
+            if cost < (winner?.cost ?? Int.max) { winner = (cost, rid) }
+          }
+          incoming[w.lid] = winner
         }
+        guard let prev = incoming[w.lid] else { continue }
+        let to = j + w.keyLength
+        let cost = prev.cost + w.cost
+        if let old = best[to][w.rid], old.cost <= cost { continue }
+        let back = Back(
+          from: j, rid: prev.rid, value: String(w.value), key: String(r[j..<to]),
+          properNoun: w.user || posMatcher.isUniqueNoun(w.lid), user: w.user)
+        best[to][w.rid] = (cost, back)
       }
       // a character no token covers, as itself (keeps the right id: a gap, not a word)
       for (rid, c) in states {
@@ -288,7 +299,25 @@ public final class AIDictionaryScorer: Sendable {
       ]))
 
   public func preferredSpelling(reading: String, over top: String, context: String) -> String? {
+    // A neutral suru ending alone gives no evidence for switching homophones.
+    // Require two complete dictionary entries and identical inflection.
+    if context.allSatisfy({ $0.isWhitespace }), top.prefix(2).allSatisfy(AIReadingChecker.isKanji) {
+      let ending = String(top.dropFirst(2))
+      if ["する", "した", "したら", "するとしたら", "するとすれば", "します"].contains(ending),
+        reading.hasSuffix(ending), let path = bestPath(reading), path.text != top,
+        path.text.dropFirst(2) == ending, path.text.prefix(2).allSatisfy(AIReadingChecker.isKanji)
+      {
+        let stem = String(reading.dropLast(ending.count))
+        let words = lookupPrefix(stem).filter { $0.keyLength == stem.unicodeScalars.count }
+        if words.contains(where: { $0.value == Array(top.prefix(2)) }),
+          words.contains(where: { $0.value == Array(path.text.prefix(2)) })
+        {
+          return path.text
+        }
+      }
+    }
     if let word = preferredHeadword(reading: reading, over: top) { return word }
+    if let word = prefixedNoun(reading: reading, top: top, context: context) { return word }
     if context.last?.isLetter == true, let first = top.first, first.wholeNumberValue != nil, let kana = reading.first,
       top.count >= 3, let path = bestPath(reading), path.text.first == kana,
       path.text.dropFirst() == top.dropFirst(), path.text != top,
@@ -297,6 +326,38 @@ public final class AIDictionaryScorer: Sendable {
       return path.text
     }
     return restoreInitialisms(top, reading: reading)
+  }
+
+  /// A sentence-initial particle can win the path search even when the
+  /// dictionary has a complete prefixed noun. Only repair the first character
+  /// when both paths agree on the stem and the dictionary confirms its reading.
+  private func prefixedNoun(reading: String, top: String, context: String) -> String? {
+    guard let kana = reading.first, let first = top.first,
+      first == kana ? context.isEmpty : AIReadingChecker.isKanji(first),
+      let path = bestPath(reading), path.text.first != first || first == kana,
+      !path.properNouns.contains(where: { $0.user })
+    else { return nil }
+    let entries = lookupPrefix(reading)
+    guard
+      !entries.contains(where: {
+        $0.user || ($0.keyLength == 1 && $0.value == [kana] && posMatcher.isNounPrefix($0.lid))
+      }),
+      entries.contains(where: { $0.keyLength == 1 && $0.value == [kana] && posMatcher.isFunctional($0.lid) })
+    else { return nil }
+    let compounds = entries.filter {
+      $0.keyLength > 1 && $0.value.count >= 3 && posMatcher.isNounPrefix($0.lid) && posMatcher.isContentNoun($0.rid)
+        && $0.value.first != first && (path.text.first == kana || path.text.first == $0.value.first)
+        && top.dropFirst().starts(with: $0.value.dropFirst())
+        && path.text.dropFirst().starts(with: $0.value.dropFirst())
+    }
+    guard let word = compounds.min(by: { $0.cost < $1.cost }),
+      !entries.contains(where: { $0.keyLength >= word.keyLength && top.hasPrefix(String($0.value)) }),
+      entries.contains(where: { $0.keyLength == 1 && $0.value == [word.value[0]] && posMatcher.isNounPrefix($0.lid) }),
+      lookupPrefix(String(reading.dropFirst())).contains(where: {
+        $0.keyLength == word.keyLength - 1 && $0.value.elementsEqual(word.value.dropFirst())
+      })
+    else { return nil }
+    return String(word.value[0]) + top.dropFirst()
   }
 
   /// A long headword on the cheapest path is strong evidence against a

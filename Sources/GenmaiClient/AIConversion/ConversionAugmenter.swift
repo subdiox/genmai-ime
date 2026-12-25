@@ -37,11 +37,8 @@ public protocol ConversionAugmenter: AnyObject, Sendable {
   /// speculation or an earlier `convert`), without waiting: called on the conversion key.
   func readyResult(reading: String, context: String, maxResults: Int) -> [String]?
 
-  /// If background work for exactly `reading` after `context` is in flight (the speculative conversion started by
-  /// `prepare`, or the exact conversion that refines its result after a typing pause), a task that finishes when
-  /// that work is over: true if it stored a result whose top-1 differs from what `readyResult` returned before
-  /// (or there was none), false otherwise (cancelled, failed, unchanged). nil: nothing in flight. Starts no work.
-  /// Used to refresh the suggestion window when the AI result arrives after the keystroke was answered.
+  /// Pending conversion for this composition. The client keeps the list hidden
+  /// until completion, then refreshes on success or shows dictionary suggestions.
   func resultUpdate(reading: String, context: String) -> Task<Bool, Never>?
 
   /// Diagnostics of the ready result for `reading` / `context` (debug log), if any.
@@ -90,12 +87,9 @@ public struct AIDictionaryAdvice: Sendable {
 public struct AIResultInfo: Equatable, Sendable {
   /// Model time of the conversion that produced the result.
   public var latency: Duration?
-  /// The exact conversion (refined after a typing pause), not the fast draft-and-verify speculation.
-  public var exact: Bool
 
-  public init(latency: Duration?, exact: Bool) {
+  public init(latency: Duration?) {
     self.latency = latency
-    self.exact = exact
   }
 }
 

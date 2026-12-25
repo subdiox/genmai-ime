@@ -24,8 +24,16 @@ let kActivateNotificationName = Notification.Name("io.github.subdiox.genmai.inpu
 struct AppOptions {
   var mode = AppScreen.aboutDialog.rawValue  // ABSL_FLAG(std::string, mode, "about_dialog", ...)
   var errorType = ""
+  var initialWord: String?
 
   init(arguments: [String], environment: [String: String]) {
+    initialWord = environment[kWordRegisterEnvironmentName]
+    if arguments.count == 1, let request = AppLaunchRequest.take() {
+      mode = request.mode
+      errorType = request.errorType
+      initialWord = request.word
+      return
+    }
     // OSX's app won't accept command line flags.  Here we preset flags from
     // environment variables.
     if let mode = environment["FLAGS_mode"], !mode.isEmpty {
@@ -63,6 +71,20 @@ struct GenmaiApplication: App {
     let options = AppOptions(arguments: CommandLine.arguments, environment: ProcessInfo.processInfo.environment)
     if options.mode != "administration_dialog" && !RunLevel.isValidClientRunLevel() {
       exit(-1)
+    }
+    if options.mode == GenmaiUpdateSettings.backgroundMode {
+      NSApplication.shared.setActivationPolicy(.prohibited)
+      Task {
+        do {
+          try await GenmaiUpdateSettings.checkInBackground()
+          exit(0)
+        } catch {
+          NSLog("Genmai: update check failed: %@", error.localizedDescription)
+          exit(1)
+        }
+      }
+      RunLoop.main.run()
+      exit(1)
     }
     guard let mode = AppScreen(rawValue: options.mode) else {
       NSLog("GenmaiApp: Unknown mode: %@", options.mode)
@@ -144,7 +166,7 @@ struct AppWindowContent: View {
       let environment = ProcessInfo.processInfo.environment
       WordRegisterDialogView(
         client: AppClient.shared,
-        initialWord: environment[kWordRegisterEnvironmentName].flatMap { $0.isEmpty ? nil : $0 },
+        initialWord: options.initialWord.flatMap { $0.isEmpty ? nil : $0 },
         initialReading: environment[kWordRegisterEnvironmentReadingName].flatMap { $0.isEmpty ? nil : $0 },
         launchDictionaryTool: { openApp(AppScreen.dictionaryTool.rawValue) })
     case .aboutDialog:

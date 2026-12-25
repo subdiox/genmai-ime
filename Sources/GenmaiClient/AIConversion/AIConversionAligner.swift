@@ -14,6 +14,7 @@
 // Positions are Unicode scalar counts, like Mozc's `Segment::key_len()` / `Util::CharsLen`.
 
 import Foundation
+import GenmaiBase
 import GenmaiCore
 
 public enum AIConversionAligner {
@@ -332,7 +333,7 @@ public enum AIConversionMerger {
     keepsDictionaryWord: (_ engine: Piece, _ ai: String, _ tops: [Candidate]) -> Bool = { _, _, _ in false }
   ) -> Outcome {
     var outcome = Outcome()
-    guard let aiTop = texts.first, !aiTop.isEmpty, maxCandidates >= 1 else {
+    guard let first = texts.first, !first.isEmpty, maxCandidates >= 1 else {
       return outcome
     }
     let size = segments.conversionSegmentsSize
@@ -349,6 +350,26 @@ public enum AIConversionMerger {
     let keys = (0..<size).map { segments.conversionSegment($0).key }
     let tops = (0..<size).map { segments.conversionSegment($0).candidate(0).value }
     let engineTop = tops.joined()
+
+    // Two literal script variants are weak evidence against an existing
+    // kanji conversion. Keep the rest of the sentence identical.
+    var ranked = texts[...]
+    if texts.count >= 3, tops[0].contains(where: AIReadingChecker.isKanji) {
+      let tail = tops.dropFirst().joined()
+      let literal = keys[0] + tail
+      if first == literal || texts[1] == literal {
+        let other = first == literal ? texts[1] : first
+        if other != literal, other.hasSuffix(tail),
+          Japanese.katakanaToHiragana(other.dropLast(tail.count)) == keys[0],
+          texts[2].hasSuffix(tail),
+          candidateValues(segments.conversionSegment(0)).contains(String(texts[2].dropLast(tail.count))),
+          texts[2].dropLast(tail.count).contains(where: AIReadingChecker.isKanji)
+        {
+          ranked = texts.dropFirst(2)
+        }
+      }
+    }
+    let aiTop = ranked[ranked.startIndex]
 
     // 1. The top: group segments so that the AI text can be cut at the group boundaries.
     var groups: [AIConversionAligner.Group]
@@ -452,7 +473,7 @@ public enum AIConversionMerger {
     let readingLengths = groupKeys.map { $0.unicodeScalars.count }
     let reading = groupKeys.joined()
     var seen: Set<String> = [aiTop]
-    for text in texts.dropFirst() where !text.isEmpty && seen.insert(text).inserted {
+    for text in ranked.dropFirst() where !text.isEmpty && seen.insert(text).inserted {
       guard
         let pieces = AIConversionAligner.split(
           surface: text, readingLengths: readingLengths, reading: reading,
@@ -462,6 +483,12 @@ public enum AIConversionMerger {
       }
       for (i, piece) in pieces.enumerated() {
         let segment = segments.mutableConversionSegment(i)
+        // Leave literal script alternatives in the normal dictionary list.
+        if segment.candidate(0).value.contains(where: AIReadingChecker.isKanji),
+          piece == segment.key || Japanese.katakanaToHiragana(piece) == segment.key
+        {
+          continue
+        }
         let limit = min(maxCandidates, segment.candidatesSize + 1)
         // Already among the AI candidates / the current top of this segment.
         let head = max(inserted[i], 1)

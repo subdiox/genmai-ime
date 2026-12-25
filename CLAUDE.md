@@ -204,21 +204,24 @@ unchanged; the hook only forwards). GenmaiCore and GenmaiSession contain no AI c
   conversion of the composition).
 - **The conversion key never blocks.** `augmentConversion` only uses a result that is already there
   (`ConversionAugmenter.readyResult`). A result still in flight is awaited *before* the key is evaluated:
-  `AIConversionHook.conversionWait(for:)` returns a task bounded by `timeout_ms` (default 30 ms; zero skips the wait; on timeout the
-  conversion is cancelled, not awaited). `GenmaiInputController.aiConversionGate` reports the key as handled,
-  queues it and the keys typed meanwhile and sends them in order afterwards; any other converter request first
-  flushes the queue. In-process clients use `hook.sendKey(_:via:)`.
-- **Background conversion (`GenmaiAugmenter`)**, after every composition change: (1) exact conversion of the
-  finished chunks, (2) speculative conversion with draft-and-verify (last chunk: `draft_beams`, 1–5, default 2), latest wins (at most
-  one running and one waiting), (3) after a 400 ms pause an exact conversion that restores the full n-best list.
+  `AIConversionHook.conversionWait(for:)` waits for the current result with a five-second stall guard.
+  The evaluation CLI can override this for diagnostics. `GenmaiInputController.aiConversionGate` queues
+  keys until completion and sends them in order. Other converter requests first flush the queue.
+  In-process clients use `hook.sendKey(_:via:)`.
+- **Background conversion (`GenmaiAugmenter`)** runs the full conversion once per composition.
+  With dictionary support and a sentence verification model, chunk decoding runs only on fallback.
+  Other models pre-convert finished chunks while typing. Suggestions and SPACE share the same task and result. A new
+  composition cancels superseded work. There is no delayed second pass.
   Results are cached (8). The reading is the preedit without pending romaji letters (full-width in the default
   preedit form: かいｓ → かい); a pending ｎ counts as ん, like the engine's conversion query.
 - **Decoding speed-ups (`GenmaiCoreMLModel`):** *prompt KV reuse* — the KV of the last prompt stays in the prompt
   slots and a new prompt prefills from its first differing token, so only the new kana are prefilled.
-  *Draft-and-verify* (speculation only) — the previous best output is appended to the prompt and verified in the
-  prefill; the longest prefix whose tokens are each the argmax by ≥ 2 log-prob is accepted and the beam search
-  continues after it, continuing only the best hypothesis of earlier chunks (same top-1 as without it on the eval
-  sets). `warmup` runs one conversion at load time.
+  Sentence verification can use spare slots in the same tree to predict the next correction from a previous
+  reading. The new prompt is evaluated in full. A second call is skipped only if the independently computed
+  correction matches that branch token for token and uses the same tree width. Beam fallback can reuse the
+  first log-probability row for an identical prompt on the same tree. Neither cache publishes a suggestion.
+  The separate decoder draft-and-verify option is available for experiments only.
+  `warmup` runs one conversion at load time.
 - **Memory:** the model's packages are memory-mapped by Core ML; the IME's footprint grows by about 90 MB (small) /
   150 MB (medium) at most while converting. Turning AI conversion off releases the converter.
 - **Readings and forms:** the model gets the conversion key in the *preedit* character form ("？", "（", as in its
@@ -236,11 +239,9 @@ unchanged; the hook only forwards). GenmaiCore and GenmaiSession contain no AI c
   (`keptUserWords` in the debug log).
 - **AI result in the suggestion window:** `augmentSuggestion` computes what the conversion key would show (an
   engine conversion of a copy of the segments + the same merge) and puts it first, so the first suggestion equals
-  the conversion result. Until the result for the current composition is ready, the last AI suggestion stays on
-  top, extended by the kana typed since (`keepLastSuggestion`), so the row does not flicker. When a result arrives
-  after the key was answered, `GenmaiInputController.aiSuggestionUpdate` re-requests the suggestion with
-  MOVE_CURSOR to the current position (re-runs `suggest` without changing the composition) and updates only the
-  candidate window; stale refreshes (another output meanwhile, queued keys, different preedit) are ignored.
+  the conversion result. While the model works, controllers update the preedit immediately and
+  withhold the provisional suggestion list. On completion, MOVE_CURSOR refreshes only the list for
+  the unchanged composition. A failure reveals the original dictionary suggestions.
 - **Candidate window stability:** size and position change in one `setFrame`; `CandidatePlacement.keepSide` keeps
   the window above the preedit for the rest of a composition once it went there; unchanged lists are not redrawn.
 - **Reading check (`AIReadingChecker`):** before merging (conversion and suggestion), AI candidates that cannot be
@@ -252,18 +253,19 @@ unchanged; the hook only forwards). GenmaiCore and GenmaiSession contain no AI c
   kana / symbols as themselves, wildcards for digit / Latin runs (+ one counter kanji) and kanji without entries, and
   one か / の / つ between two kanji. ~0.2 ms per candidate (release), results cached. Setting `reading_check`
   (default on, no UI); `session-eval --no-reading-check` compares; the debug log notes `unreadable=[...]`.
-- **Left context:** IMK surrounding text up to 500 characters plus text committed in the session; reset on
+- **Left context:** The IME uses the last 64 characters of surrounding and committed text combined. The current
+  composition stays intact. Context resets on
   activation, RESET_CONTEXT or an empty preceding text. The model tends to copy the context: a wrong conversion
   committed earlier in the same field can be repeated.
-- **Settings:** `<profile>/ai_conversion.json` (`AIConversionSettings`: `enabled`, `timeout_ms`, `candidates`,
+- **Settings:** `<profile>/ai_conversion.json` (`AIConversionSettings`: `enabled`, `candidates`,
   `model_directory`, `reading_check`, `dictionary_weight`, `dictionary_proposal_weight`, `debug_log`),
   edited in the settings tab "AI" and re-read on the reload notification. `model_directory`, `reading_check`, the
   dictionary weights and `debug_log` have no UI (development / diagnosis);
   the model folder is managed by the installer, so the AI tab shows only which model and release is installed.
 - **Debug log (opt-in):** `"debug_log": true` appends one line per AI event to `<profile>/ai_debug.log` (rotated at
-  8 MB): source (`ready` / `awaited` / `timeout` / `error` / `suggestion` / `refine`), reading, last 40 characters of
+  8 MB): source (`ready` / `awaited` / `timeout` / `error` / `suggestion`), reading, last 40 characters of
   context, latency, n-best and what was shown. **It contains the typed text**; turn it off after diagnosing.
-- **Evaluation:** `genmai-cli session-eval [--timeout-ms N] [--draft-beams N] [--settle none|chunks|idle] [--typing-ms N[,N]]
+- **Evaluation:** `genmai-cli session-eval [--timeout-ms N] [--settle none|chunks|idle] [--typing-ms N[,N]]
   [--space-delay-ms N] [--trace] [--errors] [--profile-copy DIR] [--debug-log] [--no-reading-check] [--out-dir D]
   <set.json>...` types each reading through `SessionHandlerBackend` with and without the hook (real-time typing with `--typing-ms`),
   presses the conversion key and reports accuracy, latency, where the result came from and the model's busy time
@@ -417,8 +419,8 @@ table; use "…" and "ユーザー".
   uninstaller's with a trash badge; same glyph (Hiragino Mincho ProN W6), colors and shape. Each bundle gets an
   Icon Composer `Assets.car` (`CFBundleIconName`, macOS 26+: the system draws shape and glass) and an `.icns` on
   the macOS icon grid (`CFBundleIconFile`, macOS 15).
-- Logging out: a first installation shows up in the input menu only after the user logs out and in (the installer
-  pages and the welcome window say so); updates take effect at once (postinstall restarts GenmaiIME). After
+- Installation: postinstall registers Genmai and requests all default modes in the console user's GUI session.
+  A second process checks the enabled modes. macOS may require approval in Keyboard settings. After
   uninstalling, logging out is enough (the uninstaller offers "Log Out Now"; no restart).
 - Install location: Installer offers "all users" (`/Library/Input Methods`, the default; Installer asks for an
   administrator) or "me only" (`~/Library/Input Methods`, no administrator rights) — distribution.xml `domains`;
@@ -458,8 +460,8 @@ table; use "…" and "ユーザー".
 - Updates (GenmaiClient/Update): `GenmaiAppRelease.latest` (GitHub API `/repos/.../releases`: highest vX.Y.Z, no
   drafts / pre-releases, with a .pkg asset; size + SHA-256 `digest`), `GenmaiUpdater.download` (shared
   `FileDownload`, also used by the model installer), `GenmaiUpdateSettings` (`<profile>/update.json`:
-  `automatic_check` (default on), `last_check`, `skipped_version`). The IME (`GenmaiMac/GenmaiUpdateChecker`) checks
-  once a day and posts a notification that opens the app screen `update_dialog`; the settings have
+  `automatic_check` (default on), `last_check`, `skipped_version`, `available_version`). The sandboxed IME
+  (`GenmaiMac/GenmaiUpdateChecker`) launches GenmaiApp in background_update_check mode once a day and posts a notification that opens the app screen `update_dialog`; the settings have
   the "Updates" pane (`GenmaiUpdateModel`). The downloaded package has no quarantine attribute and is installed
   where Genmai is (`GenmaiPackageInstaller`).
 

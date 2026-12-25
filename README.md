@@ -16,10 +16,11 @@ Requires an Apple silicon Mac running macOS 15 or later.
    from the [latest release](https://github.com/subdiox/genmai-ime/releases/latest) and open it.
    The package is signed with Developer ID and notarized by Apple.
 2. Choose **Install for me only** or install for all users with administrator access.
-3. Log out and back in, then choose **Hiragana (Genmai)** from the input menu in the menu bar.
+3. Allow Genmai if macOS prompts you, then choose **Hiragana (Genmai)** from the input menu in the menu bar.
 
 If Genmai is missing from the menu, open **System Settings → Keyboard**. Click **Edit…** next to
-**Input Sources**, then **+ → Japanese → Genmai**.
+**Input Sources**, then **+ → Japanese → Genmai**. Add one Genmai mode and select it once.
+Genmai enables all five modes in the macOS input source list on first use.
 
 Select Genmai and open its settings from the input menu to change key bindings, suggestions or conversion behavior.
 
@@ -32,9 +33,10 @@ AI conversion is off by default. To try it on Mac, open **Genmai Settings → AI
 2. Wait for setup to finish. **Use AI conversion** turns on automatically after the first download.
    Updating an installed model preserves your choice.
 
-Genmai prepares candidates while you type. If the AI result is still pending when you press Space,
-Genmai waits up to **30 ms** by default, then uses the dictionary result. Set **Maximum wait at the
-conversion key** to **0 ms** to use only AI results available when you press Space.
+Genmai updates the text as you type. With AI enabled, suggestions appear once the current
+conversion is ready. Pressing Space uses that same result and waits if it is still being
+computed. Dictionary conversion remains available when the model is unavailable, fails,
+or stalls for five seconds.
 
 The app and model update separately. If you upgraded from Genmai 1.1, update the model in the AI pane
 to use the faster decoder introduced in [1.2](https://github.com/subdiox/genmai-ime/releases/tag/v1.2.0).
@@ -61,7 +63,8 @@ such as Core ML. See [measurement details](DEVELOPMENT.md#conversion-benchmarks)
 ## Privacy and learning
 
 Conversion runs locally. Genmai does not send your keystrokes or the surrounding text to a server.
-It connects to GitHub for app updates and Hugging Face for model updates and downloads.
+On macOS the packaged input method runs in App Sandbox without network client or server entitlements.
+The separate settings app connects to GitHub for app updates and Hugging Face for model updates and downloads.
 
 On Mac, open **Settings → Conversion** to control learning or clear personalization data.
 **Settings → Privacy → Secret mode** lets you temporarily disable learning, history-based suggestions and the user dictionary.

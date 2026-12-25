@@ -10,12 +10,8 @@ import GenmaiBase
 public struct AIConversionSettings: Codable, Equatable, Sendable {
   /// AI conversion is off by default: the IME then behaves exactly like Mozc.
   public var enabled: Bool
-  /// How long the conversion key waits for the AI result before falling back to Mozc's candidates.
-  public var timeoutMilliseconds: Int
   /// Maximum number of AI candidates (the AI top-1 plus alternatives) added to a segment's candidate list.
   public var candidateCount: Int
-  /// Beam width for the speculative last chunk only. Idle refinement retains full width.
-  public var draftBeams: Int
   /// The directory of the selected model; nil = `defaultModelDirectory(for: modelSize)`.
   public var modelDirectory: String?
   public var modelSize: AIModelSize { .default }
@@ -32,28 +28,21 @@ public struct AIConversionSettings: Codable, Equatable, Sendable {
   /// default: the log contains the typed text and its left context.
   public var debugLog: Bool
 
-  public static let defaultTimeoutMilliseconds = 30
-  public static let defaultDraftBeams = 2
-  public static let draftBeamRange = 1...5
   public static let defaultCandidateCount = 5
-  public static let timeoutRange = 0...5000
   public static let candidateCountRange = 1...10
   public static let defaultDictionaryWeight = 0.2
   public static let dictionaryWeightRange = 0.0...2.0
   public static let defaultDictionaryProposalWeight = 1.0
 
   public init(
-    enabled: Bool = false, timeoutMilliseconds: Int = AIConversionSettings.defaultTimeoutMilliseconds,
+    enabled: Bool = false,
     candidateCount: Int = AIConversionSettings.defaultCandidateCount, modelDirectory: String? = nil,
-    draftBeams: Int = AIConversionSettings.defaultDraftBeams,
     readingCheck: Bool = true,
     dictionaryWeight: Double = AIConversionSettings.defaultDictionaryWeight,
     dictionaryProposalWeight: Double = AIConversionSettings.defaultDictionaryProposalWeight, debugLog: Bool = false
   ) {
     self.enabled = enabled
-    self.timeoutMilliseconds = timeoutMilliseconds
     self.candidateCount = candidateCount
-    self.draftBeams = draftBeams
     self.modelDirectory = modelDirectory
     self.readingCheck = readingCheck
     self.dictionaryWeight = dictionaryWeight
@@ -63,9 +52,7 @@ public struct AIConversionSettings: Codable, Equatable, Sendable {
 
   enum CodingKeys: String, CodingKey {
     case enabled
-    case timeoutMilliseconds = "timeout_ms"
     case candidateCount = "candidates"
-    case draftBeams = "draft_beams"
     case modelDirectory = "model_directory"
     case readingCheck = "reading_check"
     case dictionaryWeight = "dictionary_weight"
@@ -78,9 +65,7 @@ public struct AIConversionSettings: Codable, Equatable, Sendable {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     self.init()
     enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? enabled
-    timeoutMilliseconds = try c.decodeIfPresent(Int.self, forKey: .timeoutMilliseconds) ?? timeoutMilliseconds
     candidateCount = try c.decodeIfPresent(Int.self, forKey: .candidateCount) ?? candidateCount
-    draftBeams = try c.decodeIfPresent(Int.self, forKey: .draftBeams) ?? draftBeams
     modelDirectory = try c.decodeIfPresent(String.self, forKey: .modelDirectory)
     if modelDirectory?.isEmpty == true {
       modelDirectory = nil
@@ -99,8 +84,6 @@ public struct AIConversionSettings: Codable, Equatable, Sendable {
   /// The values clamped to their valid ranges.
   public var sanitized: AIConversionSettings {
     var s = self
-    s.timeoutMilliseconds = min(max(s.timeoutMilliseconds, Self.timeoutRange.lowerBound), Self.timeoutRange.upperBound)
-    s.draftBeams = min(max(s.draftBeams, Self.draftBeamRange.lowerBound), Self.draftBeamRange.upperBound)
     s.candidateCount = min(
       max(s.candidateCount, Self.candidateCountRange.lowerBound), Self.candidateCountRange.upperBound)
     s.dictionaryWeight = min(
@@ -109,8 +92,6 @@ public struct AIConversionSettings: Codable, Equatable, Sendable {
       max(s.dictionaryProposalWeight, Self.dictionaryWeightRange.lowerBound), Self.dictionaryWeightRange.upperBound)
     return s
   }
-
-  public var timeout: Duration { .milliseconds(sanitized.timeoutMilliseconds) }
 
   // MARK: - Model location
 

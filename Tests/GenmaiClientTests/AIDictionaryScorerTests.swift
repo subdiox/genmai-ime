@@ -36,12 +36,31 @@ struct AIDictionaryScorerTests {
     scorer = try #require(sharedScorer)
   }
 
+  @Test func neutralSuruRespectsContext() {
+    #expect(scorer.preferredSpelling(reading: "へんしんするとしたら", over: "変身するとしたら", context: "") == "返信するとしたら")
+    #expect(scorer.preferredSpelling(reading: "へんしんするとしたら", over: "変身するとしたら", context: "ヒーローに") == nil)
+    #expect(scorer.preferredSpelling(reading: "へんしんべると", over: "変身ベルト", context: "") == nil)
+  }
+
   @Test func preferWholeHeadwordsOverFragments() {
     #expect(scorer.preferredSpelling(reading: "いっせきにちょう", over: "一席二丁", context: "") == "一石二鳥")
     #expect(scorer.preferredSpelling(reading: "いっせきにちょう", over: "一石二鳥", context: "") == nil)
     #expect(scorer.preferredSpelling(reading: "きしゃ", over: "記者", context: "新聞の") == nil)
     #expect(scorer.preferredSpelling(reading: "びーびーしーの", over: "ビービーシーの", context: "") == "BBCの")
     #expect(scorer.preferredSpelling(reading: "ばすけっとぼーる", over: "バスケットボール", context: "") == nil)
+  }
+
+  @Test func prefixedNounsPreserveTheStem() throws {
+    #expect(scorer.preferredSpelling(reading: "かがくしゅう", over: "科学習", context: "") == "過学習")
+    #expect(scorer.preferredSpelling(reading: "かがくしゅうしている", over: "か学習している", context: "") == "過学習している")
+    #expect(scorer.preferredSpelling(reading: "かしゅうちゅう", over: "歌集中", context: "") == "過集中")
+    #expect(scorer.preferredSpelling(reading: "かがくしゅう", over: "化学臭", context: "強い") == nil)
+    #expect(scorer.preferredSpelling(reading: "かがくしゅう", over: "か学習", context: "何") == nil)
+    #expect(scorer.preferredSpelling(reading: "ごにゅうりょく", over: "ご入力", context: "") == nil)
+    let word = Token(
+      key: "かがくしゅう", value: "科額集", cost: 5000, lid: 1851, rid: 1851, attributes: Token.Attribute.userDictionary)
+    let personal = try AIDictionaryScorer(dataManager: OssDataManager.create(), userDictionary: OneWordDictionary(word))
+    #expect(personal.preferredSpelling(reading: word.key, over: "科学習", context: "") == nil)
   }
 
   @Test func voicedCompoundSuffix() {

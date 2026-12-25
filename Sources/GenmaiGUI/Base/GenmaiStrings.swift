@@ -19,7 +19,21 @@ let kGenmaiJapaneseTranslations: [String: [String: String]] = [
     "Learning, dictionaries and special conversions.": "学習、辞書、特殊な変換を設定します。",
     "The candidates shown while you type.": "入力中に表示する候補を設定します。",
     "Conversion with the language model on this Mac.": "この Mac の中の言語モデルによる変換を設定します。",
-    "Pause learning and suggestions for a while.": "学習やサジェストを一時的に止めます。",
+    "Check network permissions and manage learning.": "通信権限の確認と学習の設定ができます。",
+    "Input method network permissions": "IME本体のネットワーク権限",
+    "Checking signature and permissions…": "署名と権限を確認中…",
+    "Could not verify input method permissions.": "IME本体の権限を確認できませんでした。",
+    "The input method signature failed validation.": "IME本体の署名を検証できませんでした。",
+    "App Sandbox is off. Network access is unrestricted by App Sandbox.":
+      "App Sandboxが無効です。サンドボックスによる通信制限はありません。",
+    "Signature verified · App Sandbox enabled": "署名を検証済み・App Sandboxは有効です",
+    "Outgoing connections": "外部への接続",
+    "Incoming connections": "外部からの接続",
+    "Allowed": "許可",
+    "Blocked": "禁止",
+    "Check again": "再確認",
+    "Checks the input method on disk. The separate settings app downloads AI models and checks for app updates.":
+      "ディスク上のIME本体の署名と権限を確認します。AIモデルの取得や本体の更新確認は、別の設定アプリが行います。",
     "Keep [ProductName] up to date.": "[ProductName] を最新の状態に保ちます。",
     // General
     "Typing": "入力",

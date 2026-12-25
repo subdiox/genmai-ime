@@ -42,6 +42,19 @@ final class FakeTextDocument: KeyboardTextDocument {
   }
 }
 
+private final class PendingSuggestion: ConversionAugmenter {
+  let status = AIConversionStatus.ready
+  let update: Task<Bool, Never>
+  init(_ update: Task<Bool, Never>) { self.update = update }
+  func configure(_ settings: AIConversionSettings) {}
+  func prepare(reading: String, context: String) {}
+  func convert(reading: String, context: String, maxResults: Int) async throws -> [String] { [] }
+  func readyResult(reading: String, context: String, maxResults: Int) -> [String]? { nil }
+  func resultUpdate(reading: String, context: String) -> Task<Bool, Never>? { update }
+  func resultInfo(reading: String, context: String) -> AIResultInfo? { nil }
+  func setDictionaryAdvice(_ advice: AIDictionaryAdvice?) {}
+}
+
 @MainActor
 @Suite(.enabled(if: MockDataManager.defaultDataPath != nil, "mock_genmai.data is missing"))
 struct KeyboardControllerTests {
@@ -58,6 +71,33 @@ struct KeyboardControllerTests {
         controller.document = document
         controller.activate(settings: settings)
         try body(controller, document)
+      }
+    }
+  }
+
+  @Test func candidateBarWaitsWithoutDelayingTheMarkedText() async throws {
+    let path = try #require(MockDataManager.defaultDataPath)
+    await SystemUtil.withTempUserProfile { _ in
+      await ConfigHandler.withScopedHandlerForTesting {
+        let (stream, release) = AsyncStream<Void>.makeStream()
+        let pending = PendingSuggestion(
+          Task {
+            for await _ in stream { break }
+            return true
+          })
+        let hook = AIConversionHook(augmenter: pending, settings: AIConversionSettings(enabled: true))
+        let controller = KeyboardController(engine: IosEngine(dataFilePath: path, aiHook: hook))
+        let document = FakeTextDocument()
+        controller.document = document
+        controller.activate(settings: KeyboardSettings())
+        controller.input("あ")
+        #expect(document.marked == "あ")
+        #expect(controller.candidates.isEmpty)
+        release.finish()
+        await controller.waitForSuggestionRefresh()
+        #expect(!controller.candidates.isEmpty)
+        controller.input("あ")
+        #expect(document.marked == "い")
       }
     }
   }

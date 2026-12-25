@@ -67,6 +67,25 @@ import Testing
     #expect(settings.shouldOffer(Self.release("0.3.0"), currentVersion: "0.1.0"))
   }
 
+  @Test func backgroundUpdateCheck() async throws {
+    let url = FileManager.default.temporaryDirectory.appending(path: "update-\(UUID()).json")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try GenmaiUpdateSettings(automaticCheck: false).save(to: url)
+    try await GenmaiUpdateSettings.checkInBackground(at: url) {
+      Issue.record("Disabled checks must not contact GitHub")
+      return nil
+    }
+    try GenmaiUpdateSettings().save(to: url)
+    try await GenmaiUpdateSettings.checkInBackground(at: url) { Self.release("2.0.0") }
+    let result = GenmaiUpdateSettings.load(from: url)
+    #expect(result.availableVersion == "2.0.0")
+    #expect(!result.isCheckDue())
+    try await GenmaiUpdateSettings.checkInBackground(at: url) {
+      Issue.record("A recent check should suppress a second request")
+      return nil
+    }
+  }
+
   @Test func settingsFile() throws {
     let dir = FileManager.default.temporaryDirectory.appending(path: "update-\(UUID())")
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

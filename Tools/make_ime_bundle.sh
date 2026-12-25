@@ -80,9 +80,13 @@ if [[ ! -f $UPSTREAM_SRC/mac/Info.plist ]]; then
 fi
 
 echo "==> swift build -c $CONFIGURATION (GenmaiIME, GenmaiApp)"
-swift build --package-path "$ROOT" --build-path "$BUILD_PATH" -c $CONFIGURATION --product GenmaiIME
-swift build --package-path "$ROOT" --build-path "$BUILD_PATH" -c $CONFIGURATION --product GenmaiApp
-BIN_DIR=$(swift build --package-path "$ROOT" --build-path "$BUILD_PATH" -c $CONFIGURATION --show-bin-path)
+swift build --arch arm64 --package-path "$ROOT" --build-path "$BUILD_PATH" -c $CONFIGURATION --product GenmaiIME
+# Swift Build can record the deployment target as the SDK in LC_BUILD_VERSION.
+# Link the settings app with the actual SDK version for native window chrome.
+SDK_VERSION=$(xcrun --sdk macosx --show-sdk-version)
+swift build --arch arm64 --package-path "$ROOT" --build-path "$BUILD_PATH" -c $CONFIGURATION --product GenmaiApp \
+  -Xlinker -platform_version -Xlinker macos -Xlinker 15.0 -Xlinker "$SDK_VERSION"
+BIN_DIR=$(swift build --arch arm64 --package-path "$ROOT" --build-path "$BUILD_PATH" -c $CONFIGURATION --show-bin-path)
 
 echo "==> assembling $OUT"
 rm -rf "$OUT"
@@ -210,10 +214,11 @@ else
   CODESIGN_FLAGS=(--sign "$CODESIGN_IDENTITY" --options runtime --timestamp)
 fi
 codesign --force $CODESIGN_FLAGS "$TOOL"
-codesign --force $CODESIGN_FLAGS "$OUT"
+codesign --force $CODESIGN_FLAGS --entitlements "$ROOT/Tools/GenmaiIME.entitlements" "$OUT"
 codesign --verify --strict --deep "$OUT"
 
 echo "==> self test (bundled data set)"
+"$OUT/Contents/MacOS/GenmaiIME" --verify_network_sandbox
 GENMAI_DATA_FILE= "$OUT/Contents/MacOS/GenmaiIME" --self_test
 
 echo "==> done: $OUT"

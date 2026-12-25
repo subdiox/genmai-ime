@@ -95,6 +95,15 @@ if [[ ! -d $IME_BUNDLE/Contents/Resources/Uninstall$PRODUCT_NAME.app ]]; then
   echo "error: $IME_BUNDLE (with the uninstaller) not found (run without --skip-build)" >&2
   exit 1
 fi
+# Also reject stale multi-architecture bundles passed with --skip-build.
+for binary in "$IME_BUNDLE/Contents/MacOS/GenmaiIME" \
+    "$IME_BUNDLE/Contents/Resources/$PRODUCT_NAME.app/Contents/MacOS/$PRODUCT_NAME" \
+    "$IME_BUNDLE/Contents/Resources/Uninstall$PRODUCT_NAME.app/Contents/MacOS/GenmaiUninstaller"; do
+  if [[ $(lipo -archs "$binary") != arm64 ]]; then
+    echo "error: expected an arm64-only executable at $binary" >&2
+    exit 1
+  fi
+done
 codesign --verify --strict --deep "$IME_BUNDLE"
 if (( RELEASE )); then
   # A reused (--skip-build) bundle must have been signed for distribution too.
@@ -127,7 +136,7 @@ substitute() {
       -e "s|@@@HOST_ARCHITECTURES@@@|$HOST_ARCHITECTURES|g" \
       "$1"
 }
-# hostArchitectures: the architectures the input method binary was built for (lipo: "arm64 x86_64").
+# hostArchitectures: match the verified input method binary.
 HOST_ARCHITECTURES=$(lipo -archs "$IME_BUNDLE/Contents/MacOS/GenmaiIME" | tr ' ' ',')
 substitute "$INSTALLER_SRC/postflight_template.sh" >| "$WORK/scripts/postinstall"
 chmod 755 "$WORK/scripts/postinstall"

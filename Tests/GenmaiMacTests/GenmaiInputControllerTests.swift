@@ -616,7 +616,8 @@ private func comparePreedit(_ expected: NSAttributedString, _ actual: NSAttribut
       keyCode: UInt16(kVK_ANSI_I))
     #expect(f.controller.handleEvent(key, client: f.mockClient))
     await f.controller.waitForPendingCandidateUpdates()
-    #expect(f.mockRenderer.calledCommand.output.candidateWindow.candidate.first?.value == "柿")
+    #expect(!f.mockRenderer.calledCommand.visible)
+    #expect(!f.mockRenderer.calledCommand.hasOutput)
     let marked = f.mockClient.markedText
     release.yield()
     await f.controller.waitForAISuggestionRefresh()
@@ -626,7 +627,52 @@ private func comparePreedit(_ expected: NSAttributedString, _ actual: NSAttribut
     #expect(commands.first?.cursorPosition == 2)
     #expect(f.mockRenderer.calledCommand.output.candidateWindow.candidate.first?.value == "牡蠣")
     #expect(marked != nil && f.mockClient.markedText === marked)  // the preedit was not set again
-    #expect(asked == 2)  // asked again after the refresh (an exact result may follow)
+    #expect(asked == 1)  // the update already waited for refinement
+  }
+
+  @Test func continuousTypingReplacesSuggestionsWithoutClosingTheWindow() async {
+    let f = ControllerFixture()
+    f.controller.mode = .hiragana
+    f.controller.processOutput(Self.suggestionOutput("か", "蚊"), client: f.mockClient)
+    await f.controller.waitForPendingCandidateUpdates()
+    #expect(f.mockRenderer.calledCommand.visible)
+    let count = f.mockRenderer.execCommandCounter
+    f.controller.aiSuggestionUpdate = { Task { true } }
+    f.mockGenmaiClient.sendCommandHandler = { _ in Self.suggestionOutput("かき", "牡蠣") }
+    f.controller.processOutput(Self.suggestionOutput("かき", "柿"), client: f.mockClient)
+    #expect(f.mockRenderer.execCommandCounter == count)
+    var click = SessionCommand()
+    click.type = .selectCandidate
+    f.controller.sendCommand(click)
+    #expect(f.mockGenmaiClient.sendCommandCalls.isEmpty)
+    await f.controller.waitForAISuggestionRefresh()
+    await f.controller.waitForPendingCandidateUpdates()
+    #expect(f.mockRenderer.execCommandCounter == count + 1)
+    #expect(f.mockRenderer.calledCommand.visible)
+    #expect(f.mockRenderer.calledCommand.output.candidateWindow.candidate.first?.value == "牡蠣")
+  }
+
+  @Test func suggestionFallbackIsShownOnlyAfterAICompletes() async {
+    let f = ControllerFixture()
+    f.controller.mode = .hiragana
+    f.controller.aiSuggestionUpdate = { Task { false } }
+    f.controller.processOutput(Self.suggestionOutput("かき", "柿"), client: f.mockClient)
+    #expect(!f.controller.rendererCommand.visible)
+    #expect(f.mockClient.markedText != nil)
+    await f.controller.waitForAISuggestionRefresh()
+    await f.controller.waitForPendingCandidateUpdates()
+    #expect(f.mockRenderer.calledCommand.output.candidateWindow.candidate.first?.value == "柿")
+    #expect(f.mockGenmaiClient.sendCommandCalls.isEmpty)
+  }
+
+  @Test func closingTheWindowInvalidatesThePendingSuggestion() async {
+    let f = ControllerFixture()
+    f.controller.aiSuggestionUpdate = { Task { true } }
+    f.controller.processOutput(Self.suggestionOutput("かき", "柿"), client: f.mockClient)
+    f.controller.clearCandidates()
+    await f.controller.waitForAISuggestionRefresh()
+    #expect(!f.mockRenderer.calledCommand.visible)
+    #expect(f.mockGenmaiClient.sendCommandCalls.isEmpty)
   }
 
   /// A refresh is dropped when anything happened meanwhile (here: another key), and not even requested when no

@@ -17,10 +17,15 @@ DESTINATION=${2%/}
 APP="$DESTINATION/Library/Input Methods/@@@GENMAI_APP_NAME@@@"
 CONSOLE_USER=`/usr/bin/stat -f%Su /dev/console`
 
-# as_user <command...>: runs a command as the console user (directly when this script runs as that user).
+# Registration needs both the user's credentials and their GUI bootstrap session.
+case "$CONSOLE_USER" in ""|root|loginwindow|_mbsetupuser) exit 0 ;; esac
+USER_ID=$(/usr/bin/id -u "$CONSOLE_USER") || exit 0
+if [ "$(/usr/bin/id -u)" != 0 ] && [ "$(/usr/bin/id -u)" != "$USER_ID" ]; then
+  exit 0
+fi
 as_user() {
-  if [ "`/usr/bin/id -u`" = "0" ]; then
-    /usr/bin/sudo -u "$CONSOLE_USER" "$@"
+  if [ "$(/usr/bin/id -u)" = 0 ]; then
+    /bin/launchctl asuser "$USER_ID" /usr/bin/sudo -H -u "$CONSOLE_USER" "$@"
   else
     "$@"
   fi
@@ -32,17 +37,24 @@ if [ -z "$DESTINATION" ] && [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root
     /bin/rm -rf "$USER_HOME/Library/Input Methods/@@@GENMAI_APP_NAME@@@"
   fi
 fi
-as_user /usr/bin/killall GenmaiIME > /dev/null 2>&1
+as_user /usr/bin/killall GenmaiIME > /dev/null 2>&1 || true
 
-if [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ] && [ "$COMMAND_LINE_INSTALL" != "1" ]; then
-  as_user "$APP/Contents/MacOS/GenmaiIME" --register_input_source > /dev/null 2>&1 || true
-  if [ "`/usr/bin/id -u`" = "0" ]; then
-    USER_ID=`/usr/bin/id -u "$CONSOLE_USER"`
-    /bin/launchctl asuser "$USER_ID" /usr/bin/sudo -u "$CONSOLE_USER" /usr/bin/open -n \
-      "$APP/Contents/Resources/Genmai.app" --args --mode=welcome > /dev/null 2>&1 || true
-  else
-    /usr/bin/open -n "$APP/Contents/Resources/Genmai.app" --args --mode=welcome > /dev/null 2>&1 || true
+IME="$APP/Contents/MacOS/GenmaiIME"
+as_user "$IME" --register_input_source
+# Allow Launch Services to publish the bundle. Retry only the verification
+# first, so a delayed registration does not cause repeated permission prompts.
+if ! as_user "$IME" --verify_input_sources; then
+  /bin/sleep 1
+  if ! as_user "$IME" --verify_input_sources; then
+    as_user "$IME" --register_input_source
+    /bin/sleep 1
+    if ! as_user "$IME" --verify_input_sources; then
+      echo "Genmai: input sources incomplete. Check System Settings > Keyboard > Input Sources." >&2
+    fi
   fi
 fi
 
-/usr/bin/true
+if [ "$COMMAND_LINE_INSTALL" != "1" ]; then
+  as_user /usr/bin/open -n "$APP/Contents/Resources/Genmai.app" --args --mode=welcome || true
+fi
+exit 0

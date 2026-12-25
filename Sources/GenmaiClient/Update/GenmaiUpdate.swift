@@ -6,7 +6,7 @@
 // checks its size and the SHA-256 GitHub lists. The package is then opened with Installer (by the GUI). A package
 // downloaded this way has no quarantine attribute, so Gatekeeper does not stop the unsigned package.
 //
-// The IME checks once a day if `GenmaiUpdateSettings.automaticCheck` is on (GenmaiMac `GenmaiUpdateChecker`) and
+// The IME asks the settings app to check once a day if `GenmaiUpdateSettings.automaticCheck` is on (GenmaiMac `GenmaiUpdateChecker`) and
 // posts a notification; the settings (tab "Misc") and the update dialog check on request.
 
 import Foundation
@@ -114,7 +114,9 @@ public enum GenmaiUpdateError: Error, Equatable, CustomStringConvertible {
 public struct GenmaiUpdateSettings: Codable, Equatable, Sendable {
   /// Check for updates once a day and notify.
   public var automaticCheck = true
+  public static let backgroundMode = "background_update_check"
   public var lastCheck: Date?
+  public var availableVersion: String?
   /// The release the user chose to skip: not notified again.
   public var skippedVersion: String?
 
@@ -122,6 +124,7 @@ public struct GenmaiUpdateSettings: Codable, Equatable, Sendable {
 
   enum CodingKeys: String, CodingKey {
     case automaticCheck = "automatic_check"
+    case availableVersion = "available_version"
     case lastCheck = "last_check"
     case skippedVersion = "skipped_version"
   }
@@ -135,8 +138,22 @@ public struct GenmaiUpdateSettings: Codable, Equatable, Sendable {
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     automaticCheck = try c.decodeIfPresent(Bool.self, forKey: .automaticCheck) ?? true
+    availableVersion = try c.decodeIfPresent(String.self, forKey: .availableVersion)
     lastCheck = try c.decodeIfPresent(Date.self, forKey: .lastCheck)
     skippedVersion = try c.decodeIfPresent(String.self, forKey: .skippedVersion)
+  }
+
+  /// Only called by the settings executable, with no input or document data.
+  public static func checkInBackground(
+    at url: URL = GenmaiUpdateSettings.fileURL,
+    fetch: @Sendable () async throws -> GenmaiAppRelease? = { try await GenmaiAppRelease.latest() }
+  ) async throws {
+    guard load(from: url).isCheckDue() else { return }
+    let release = try await fetch()
+    try update(at: url) { settings in
+      settings.lastCheck = Date()
+      settings.availableVersion = release?.version
+    }
   }
 
   /// Whether an automatic check is due at `now`.

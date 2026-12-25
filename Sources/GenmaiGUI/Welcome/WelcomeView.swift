@@ -22,9 +22,9 @@
       .windowTitle: "Welcome to [ProductName]",
       .title: "Welcome to [ProductName]",
       .subtitle: "Japanese input with on-device AI conversion",
-      .switchTitle: "Log out to start using [ProductName]",
+      .switchTitle: "Switch to [ProductName]",
       .switchDetail:
-        "After you log out and log back in, choose [ProductName] in the input menu in the menu bar, or switch with Control-Space.",
+        "Choose [ProductName] in the input menu or press Control-Space. If it is missing, add it in System Settings › Keyboard › Input Sources.",
       .aiTitle: "AI conversion",
       .aiDetail:
         "In addition to the dictionary-based conversion, a language model on your Mac converts whole sentences. Your input is never sent over the network. AI conversion turns on after the model finishes downloading and setup is complete. Until then, you can use dictionary conversion.",
@@ -45,8 +45,8 @@
       .windowTitle: "[ProductName] へようこそ",
       .title: "[ProductName] へようこそ",
       .subtitle: "端末内の AI で変換する日本語入力",
-      .switchTitle: "ログアウトすると使えるようになります",
-      .switchDetail: "ログアウトしてもう一度ログインしたあと、メニューバーの入力メニューで [ProductName] を選ぶか、Control+Space で切り替えます。",
+      .switchTitle: "[ProductName] に切り替える",
+      .switchDetail: "入力メニューで [ProductName] を選ぶか、Control+Space で切り替えます。表示されない場合は、システム設定の「キーボード」から入力ソースに追加してください。",
       .aiTitle: "AI 変換",
       .aiDetail:
         "辞書を用いた変換に加えて、この Mac の中の言語モデルで文全体を変換します。入力内容がネットワークに送信されることはありません。ダウンロードと準備がすべて完了すると、AI 変換がオンになります。それまでは辞書変換のみ使えます。",

@@ -1,8 +1,8 @@
 // The genmai model as the IME's `ConversionAugmenter` (not part of Mozc).
 //
 // Loads `GenmaiConverter` in the background when AI conversion is enabled, keeps one
-// `GenmaiIncrementalConverter` per left context (a few recent ones), pre-converts the finished chunks of the
-// composition and speculatively converts the whole composition after every keystroke (`prepare`; latest wins),
+// `GenmaiIncrementalConverter` per left context (a few recent ones), reuses finished chunks
+// and speculatively converts the whole composition after every keystroke (`prepare`; latest wins),
 // so that the conversion key (`convert`) finds its result ready or in flight.
 
 import Foundation
@@ -22,7 +22,6 @@ public final class GenmaiAugmenter: ConversionAugmenter {
     /// `AIModelStatus.identity` of the loaded weights: a model replaced by the installer is loaded again.
     var modelIdentity: String?
     var options = GenmaiOptions()
-    var draftBeams = AIConversionSettings.defaultDraftBeams
     var dictionaryUpdate: Task<Void, Never>?
     var generation = 0
     var loadTask: Task<Void, Never>?
@@ -61,16 +60,8 @@ public final class GenmaiAugmenter: ConversionAugmenter {
   struct Speculation {
     var reading: String
     var context: String
-    /// The fast conversion (draft-and-verify; nil when cancelled or failed).
     var task: Task<[String]?, Never>
-    /// The exact conversion that replaces its result in the cache when the user pauses (n-best not tied to the
-    /// draft prefix).
-    var refine: Task<Void, Never>
-
-    func cancel() {
-      task.cancel()
-      refine.cancel()
-    }
+    func cancel() { task.cancel() }
   }
 
   struct Cached {
@@ -79,8 +70,6 @@ public final class GenmaiAugmenter: ConversionAugmenter {
     var texts: [String]
     /// Model time of the conversion.
     var latency: Duration
-    /// The exact conversion (refine), not the draft-and-verify speculation.
-    var exact: Bool
   }
 
   /// Where the result of the last `convert` came from (diagnostics, evaluation).
@@ -97,8 +86,6 @@ public final class GenmaiAugmenter: ConversionAugmenter {
 
   public var lastConvertSource: ConvertSource? { state.withLock { $0.lastSource } }
 
-  /// Typing pause after which the fast speculative result is replaced by an exact conversion.
-  static let refineDelay: Duration = .milliseconds(400)
   /// Candidates kept by a speculative conversion.
   static let speculationResults = 10
 
@@ -118,7 +105,6 @@ public final class GenmaiAugmenter: ConversionAugmenter {
     let identity = AIModelStatus.identity(directory)
     // The model supplies the exact beam width. Candidate count limits display only.
     let options = GenmaiOptions()
-    let draftBeams = settings.sanitized.draftBeams
     let core = self.core
     state.withLock { s in
       if !settings.enabled {
@@ -132,13 +118,6 @@ public final class GenmaiAugmenter: ConversionAugmenter {
         s.modelIdentity = nil
         Task.detached { await core.unload() }
         return
-      }
-      if s.draftBeams != draftBeams {
-        s.draftBeams = draftBeams
-        if s.status == .ready {
-          s.generation += 1
-          s.cancelAll()
-        }
       }
       if s.directory == directory, s.modelIdentity == identity, s.options == options,
         s.status == .ready || s.status == .loading
@@ -180,7 +159,7 @@ public final class GenmaiAugmenter: ConversionAugmenter {
   }
 
   /// Called after every composition change. Two kinds of background work:
-  /// - the finished chunks (all groups but the last, see `GenmaiIncrementalConverter`) are pre-converted; this
+  /// - without sentence verification, the finished chunks are pre-converted (see `GenmaiIncrementalConverter`); this
   ///   work stays valid while the user keeps typing, so it is only cancelled when an edit changes those groups;
   /// - the whole composition is converted speculatively right away (latest wins: the previous speculation is
   ///   cancelled, which stops it at its next decode step, and the new one starts once it has unwound, so at
@@ -232,19 +211,18 @@ public final class GenmaiAugmenter: ConversionAugmenter {
       }
       return nil
     }
-    if let sp = s.speculation, sp.reading == reading, sp.context == context {
+    if let sp = s.speculation, !sp.task.isCancelled, sp.reading == reading, sp.context == context {
       return sp.task
     }
-    let draftBeams = s.draftBeams
     let previous = s.speculation
     previous?.cancel()
     let chunks = s.prepare?.task
     let generation = s.generation
-    let store: @Sendable ([String], Duration, Bool) -> Void = { [weak self] texts, latency, exact in
+    let store: @Sendable ([String], Duration) -> Void = { [weak self] texts, latency in
       self?.state.withLock { s in
-        guard s.generation == generation else { return }
+        guard !Task.isCancelled, s.generation == generation else { return }
         s.cache.removeAll { $0.reading == reading && $0.context == context }
-        s.cache.append(Cached(reading: reading, context: context, texts: texts, latency: latency, exact: exact))
+        s.cache.append(Cached(reading: reading, context: context, texts: texts, latency: latency))
         if s.cache.count > GenmaiAugmenter.maxCachedResults {
           s.cache.removeFirst(s.cache.count - GenmaiAugmenter.maxCachedResults)
         }
@@ -253,30 +231,18 @@ public final class GenmaiAugmenter: ConversionAugmenter {
     let task = Task.detached { () -> [String]? in
       // a cancelled job unwinds within one decode step
       _ = await previous?.task.value
-      await previous?.refine.value
       guard !Task.isCancelled else { return nil }
       await chunks?.value  // the finished chunks are shared, convert them once
       guard !Task.isCancelled else { return nil }
       let start = ContinuousClock.now
       guard
         let texts = try? await core.convert(
-          reading: reading, context: context, maxResults: GenmaiAugmenter.speculationResults, draftBeams: draftBeams)
+          reading: reading, context: context, maxResults: GenmaiAugmenter.speculationResults)
       else { return nil }
-      store(texts, ContinuousClock.now - start, false)
+      store(texts, ContinuousClock.now - start)
       return texts
     }
-    let refine = Task.detached {
-      guard await task.value != nil, !Task.isCancelled else { return }
-      // only once typing pauses (a keystroke cancels this)
-      do { try await Task.sleep(for: GenmaiAugmenter.refineDelay) } catch { return }
-      let start = ContinuousClock.now
-      if let texts = try? await core.convert(
-        reading: reading, context: context, maxResults: GenmaiAugmenter.speculationResults)
-      {
-        store(texts, ContinuousClock.now - start, true)
-      }
-    }
-    s.speculation = Speculation(reading: reading, context: context, task: task, refine: refine)
+    s.speculation = Speculation(reading: reading, context: context, task: task)
     return task
   }
 
@@ -287,7 +253,6 @@ public final class GenmaiAugmenter: ConversionAugmenter {
     await prepare?.value
     if speculation {
       _ = await spec?.task.value
-      await spec?.refine.value
     }
   }
 
@@ -303,29 +268,13 @@ public final class GenmaiAugmenter: ConversionAugmenter {
       guard s.status == .ready, let sp = s.speculation, sp.reading == reading, sp.context == context else {
         return nil
       }
-      let before = s.entry(reading, context)
-      if before?.exact == true {
-        return nil  // refined already: nothing more will come
-      }
-      let work: Task<Void, Never>
-      if before == nil {
-        let task = sp.task
-        work = Task.detached { _ = await task.value }
-      } else {
-        work = sp.refine
-      }
-      let previousTop = before?.texts.first
-      return Task.detached { [weak self] in
-        await work.value
-        guard let self else { return false }
-        let top = self.state.withLock { $0.cached(reading, context)?.first }
-        return top != nil && top != previousTop
-      }
+      guard s.entry(reading, context) == nil else { return nil }
+      return Task.detached { await sp.task.value?.first != nil }
     }
   }
 
   public func resultInfo(reading: String, context: String) -> AIResultInfo? {
-    state.withLock { s in s.entry(reading, context).map { AIResultInfo(latency: $0.latency, exact: $0.exact) } }
+    state.withLock { s in s.entry(reading, context).map { AIResultInfo(latency: $0.latency) } }
   }
 
   public func setDictionaryAdvice(_ advice: AIDictionaryAdvice?) {
@@ -363,7 +312,7 @@ public final class GenmaiAugmenter: ConversionAugmenter {
         s.lastSource = .ready
         return .cached(texts)
       }
-      if let sp = s.speculation, sp.reading == reading, sp.context == context {
+      if let sp = s.speculation, !sp.task.isCancelled, sp.reading == reading, sp.context == context {
         s.lastSource = .awaited
         return .await(sp.task)
       }
@@ -439,25 +388,22 @@ public final class GenmaiAugmenter: ConversionAugmenter {
     }
 
     func prepare(reading: String, context: String) async throws {
+      // Whole-sentence verification runs before chunk decoding. Avoid eagerly
+      // decoding chunks that will be discarded when verification succeeds.
+      if advice != nil, await converter?.supportsSentenceVerification == true { return }
       try await incremental(context).update(reading)
     }
 
-    func convert(reading: String, context: String, maxResults: Int, draftBeams: Int? = nil) async throws -> [String] {
-      let lastGroup = draftBeams.map { width in
-        var fast = options
-        fast.draft = true
-        fast.beams = width
-        return fast
-      }
-      let candidates = try await incremental(context).convert(reading, lastGroup: lastGroup)
+    func convert(reading: String, context: String, maxResults: Int) async throws -> [String] {
+      let candidates = try await incremental(context).convert(reading)
+      try Task.checkCancellation()
       var seen = Set<String>()
       let unique = candidates.filter { !$0.text.isEmpty && seen.insert($0.text).inserted }
       var texts = unique.map(\.text)
       if let advice, let converter {
         texts = try await GenmaiAugmenter.advise(
-          unique, reading: reading, context: context, chunk: options.chunk, advice: advice, converter: converter,
-          exact: draftBeams == nil)
-      } else if draftBeams == nil, let converter {
+          unique, reading: reading, context: context, chunk: options.chunk, advice: advice, converter: converter)
+      } else if let converter {
         texts = try await converter.rerank(unique, context: context).map(\.text)
       }
       return Array(texts.prefix(maxResults))
@@ -485,7 +431,7 @@ extension GenmaiAugmenter {
   /// with the proposals for the second round (skipped if they do not fit into the prompt).
   public static func advise(
     _ candidates: [GenmaiCandidate], reading: String, context: String, chunk: Int, advice: AIDictionaryAdvice,
-    converter: GenmaiConverter, exact: Bool = true
+    converter: GenmaiConverter
   ) async throws -> [String] {
     var texts = candidates.map(\.text)
     var scores = candidates.map(\.score)
@@ -498,24 +444,19 @@ extension GenmaiAugmenter {
           scores.append(score)
         }
       }
-      if exact {
-        let pool = zip(texts, scores).map { GenmaiCandidate(text: $0, score: $1) }
-        let ranked = try await converter.rerank(pool, context: context, includeProposals: true)
-        let ordered = advice.rerank(ranked.map(\.text), ranked.map(\.score), reading, proposals)
-        let contextual = try await converter.rankInContext(ordered, reading: reading, context: context)
-        if let top = contextual.first, let preferred = advice.preferredSpelling(reading, top, context) {
-          return [preferred] + contextual.filter { $0 != preferred }
-        }
-        return contextual
+      let pool = zip(texts, scores).map { GenmaiCandidate(text: $0, score: $1) }
+      let ranked = try await converter.rerank(pool, context: context, includeProposals: true)
+      let ordered = advice.rerank(ranked.map(\.text), ranked.map(\.score), reading, proposals)
+      let contextual = try await converter.rankInContext(ordered, reading: reading, context: context)
+      if let top = contextual.first, let preferred = advice.preferredSpelling(reading, top, context) {
+        return [preferred] + contextual.filter { $0 != preferred }
       }
-      return advice.rerank(texts, scores, reading, proposals)
+      return contextual
     }
-    if exact {
-      let ranked = try await converter.rerank(candidates, context: context)
-      texts = ranked.map(\.text)
-      scores = ranked.map(\.score)
-    }
-    if exact, let top = texts.first, let preferred = advice.preferredSpelling(reading, top, context) {
+    let ranked = try await converter.rerank(candidates, context: context)
+    texts = ranked.map(\.text)
+    scores = ranked.map(\.score)
+    if let top = texts.first, let preferred = advice.preferredSpelling(reading, top, context) {
       return [preferred] + texts.filter { $0 != preferred }
     }
     let first = advice.rerank(texts, scores, reading, [])

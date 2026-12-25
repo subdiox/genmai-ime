@@ -3,8 +3,7 @@
 //
 // The C++ launches ConfigDialog.app / DictionaryTool.app / ... (thin wrappers of GenmaiApp.app) from the
 // server directory and passes the mode through environment variables. The Swift bundle ships a single
-// Genmai app (GenmaiApp, installed as Genmai.app) in Genmai.app/Contents/Resources; the mode is passed as `--mode=<mode>` (plus
-// `--error_type=<type>` for the error dialog) and extra environment variables (the word register text).
+// Genmai app in Contents/Resources. AppLaunchRequest carries the mode across the sandbox boundary.
 
 import AppKit
 import GenmaiBase
@@ -20,23 +19,46 @@ public final class MacAppLauncher: AppLauncher {
       toolURL ?? Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/" + GenmaiConst.kGenmaiApp)
   }
 
+  private static var launching = false
+
+  private func launch(_ request: AppLaunchRequest, background: Bool) async throws -> NSRunningApplication {
+    while Self.launching { try await Task.sleep(for: .milliseconds(50)) }
+    Self.launching = true
+    defer { Self.launching = false }
+    // Clean up interrupted launches, including failures before the tool starts.
+    _ = AppLaunchRequest.take()
+    try request.publish()
+    defer { _ = AppLaunchRequest.take() }
+    let configuration = NSWorkspace.OpenConfiguration()
+    configuration.createsNewApplicationInstance = true
+    configuration.activates = !background
+    configuration.hides = background
+    let app = try await NSWorkspace.shared.openApplication(at: toolURL, configuration: configuration)
+    for _ in 0..<200 {
+      if !AppLaunchRequest.pending { return app }
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    throw CocoaError(.executableLoad)
+  }
+
+  func checkForUpdates() async throws {
+    let app = try await launch(AppLaunchRequest(mode: GenmaiUpdateSettings.backgroundMode), background: true)
+    for _ in 0..<120 {
+      if app.isTerminated { return }
+      try await Task.sleep(for: .seconds(1))
+    }
+  }
+
   @discardableResult
   public func openApp(mode: String, extraArg: String, environment: [String: String]) -> Bool {
-    let configuration = NSWorkspace.OpenConfiguration()
-    var arguments = ["--mode=\(mode)"]
-    if !extraArg.isEmpty {
-      arguments.append(extraArg)
-    }
-    configuration.arguments = arguments
-    configuration.environment = environment
-    // Each app screen runs in its own process (GenmaiApp keeps one window per mode).
-    configuration.createsNewApplicationInstance = true
-    configuration.activates = true
-    guard FileManager.default.fileExists(atPath: toolURL.path) else {
-      return false
-    }
-    NSWorkspace.shared.openApplication(at: toolURL, configuration: configuration) { _, error in
-      if let error {
+    guard FileManager.default.fileExists(atPath: toolURL.path) else { return false }
+    let request = AppLaunchRequest(
+      mode: mode, errorType: String(extraArg.dropFirst("--error_type=".count)),
+      word: environment[GenmaiConst.kWordRegisterEnvironmentName])
+    Task {
+      do {
+        _ = try await launch(request, background: false)
+      } catch {
         NSLog("Genmai: failed to launch GenmaiApp (%@): %@", mode, error.localizedDescription)
       }
     }

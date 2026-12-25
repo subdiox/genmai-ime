@@ -41,32 +41,34 @@ public final class GenmaiUpdateChecker: NSObject, UNUserNotificationCenterDelega
   func checkIfDue() async {
     let settings = GenmaiUpdateSettings.load()
     guard settings.isCheckDue() else { return }
-    let release: GenmaiAppRelease?
     do {
-      release = try await GenmaiAppRelease.latest()
+      try await launcher.checkForUpdates()
     } catch {
-      NSLog("Genmai: update check failed: %@", "\(error)")
+      NSLog("Genmai: cannot launch update check: %@", error.localizedDescription)
       return
     }
-    try? GenmaiUpdateSettings.update { $0.lastCheck = Date() }
-    guard let release, settings.shouldOffer(release), release.version != notifiedVersion else { return }
-    notifiedVersion = release.version
-    await notify(release)
+    let result = GenmaiUpdateSettings.load()
+    guard result.automaticCheck, result.lastCheck != settings.lastCheck,
+      let version = result.availableVersion, version != result.skippedVersion, version != notifiedVersion,
+      GenmaiModelRelease.compareVersions(version, GenmaiAppRelease.currentVersion) == .orderedDescending
+    else { return }
+    notifiedVersion = version
+    await notify(version)
   }
 
-  private func notify(_ release: GenmaiAppRelease) async {
+  private func notify(_ version: String) async {
     let center = UNUserNotificationCenter.current()
     guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else {
-      NSLog("Genmai: notifications are not allowed; update %@ is available", release.version)
+      NSLog("Genmai: notifications are not allowed; update %@ is available", version)
       return
     }
     let content = UNMutableNotificationContent()
     let japanese = Locale.preferredLanguages.first?.hasPrefix("ja") ?? false
-    content.title = japanese ? "Genmai \(release.version) が利用可能です" : "Genmai \(release.version) is available"
+    content.title = japanese ? "Genmai \(version) が利用可能です" : "Genmai \(version) is available"
     content.body = japanese ? "クリックしてアップデートします。" : "Click to update."
     do {
       try await center.add(
-        UNNotificationRequest(identifier: "update-\(release.version)", content: content, trigger: nil))
+        UNNotificationRequest(identifier: "update-\(version)", content: content, trigger: nil))
     } catch {
       NSLog("Genmai: cannot post the update notification: %@", "\(error)")
     }

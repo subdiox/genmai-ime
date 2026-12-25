@@ -26,10 +26,8 @@ public final class AIConversionDebugLog: Sendable {
     case timeout
     /// Conversion key, the AI conversion failed.
     case error
-    /// Suggestion window while typing (fast speculative result).
+    /// Suggestion window while typing.
     case suggestion
-    /// Suggestion window while typing (exact result after a typing pause).
-    case refine
   }
 
   public struct Event: Sendable {

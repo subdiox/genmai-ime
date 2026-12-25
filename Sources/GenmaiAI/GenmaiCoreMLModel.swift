@@ -60,6 +60,26 @@ public struct GenmaiCoreMLConfig: Sendable, Codable {
   }
 }
 
+/// Predict the next verification pass from the last edit to the dictionary
+/// draft. The prediction is only an extra branch of the current causal tree.
+struct VerificationHint {
+  let context: String
+  let reading: String
+  let original: [Int32]
+  let corrected: [Int32]
+
+  func branch(context: String, reading: String, draft: [Int32], room: Int) -> (fork: Int, tail: [Int32])? {
+    guard room > 0, self.context == context, reading.hasPrefix(self.reading),
+      original.count == corrected.count
+    else { return nil }
+    let common = zip(original, draft).prefix { $0 == $1 }.count
+    guard let fork = (0..<common).first(where: { original[$0] != corrected[$0] }),
+      draft.count - fork <= room
+    else { return nil }
+    return (fork, Array(corrected[fork..<common]) + draft.dropFirst(common))
+  }
+}
+
 /// Not Sendable; used from one actor at a time (`GenmaiConverter`).
 public final class GenmaiCoreMLModel {
   public static let configFileName = "genmai_coreml.json"
@@ -109,6 +129,10 @@ public final class GenmaiCoreMLModel {
   private let vocabSize: Int
   /// The tokens whose KV is in the prompt slots [0, cached.count).
   private var cached: [Int32] = []
+  private var verificationHint: VerificationHint?
+  private var fallbackRow: (prompt: [Int32], logits: [Float])?
+  private(set) var verificationHits = 0
+  private(set) var fallbackHits = 0
   private var draftStore = GenmaiDraftStore()
   // Input arrays, allocated once and overwritten before each call (the providers hold them).
   private let prefillIDs, prefillPos, prefillStart, prefillMask: MLMultiArray
@@ -259,6 +283,8 @@ public final class GenmaiCoreMLModel {
   public func clearPromptCache() {
     cached = []
     draftStore.clear()
+    verificationHint = nil
+    fallbackRow = nil
   }
 
   // MARK: - Model calls
@@ -408,27 +434,67 @@ public final class GenmaiCoreMLModel {
     let long = reading.count > options.chunk
     let medium = reading.count > options.chunk / 2
     let constraint = GenmaiConstraint(graph)
-    var state: GenmaiConstraint.State = [0]
+    // Verification revisits the same boundaries when correcting a draft.
+    // Cache only within this lattice, including the final seed validation.
+    typealias State = GenmaiConstraint.State
+    var memo: [State: [Int: State]] = [:]
+    func transitions(_ state: State) -> [Int: State] {
+      if let cached = memo[state] { return cached }
+      let choices = constraint.transitions(from: state, vocabulary: vocabulary, eos: Int(eos))
+      memo[state] = choices
+      return choices
+    }
+    var state: State = [0]
     var fixed = 0
     var score: Float = 0
     var margin: Float = .infinity
     var changes = [(gap: Float, slot: Int, id: Int32)]()
     let start = Date()
     defer { decodeSeconds += Date().timeIntervalSince(start) }
-    for _ in 0..<(long ? 24 : medium ? 10 : 4) {
+    var predicted: (tokens: [Int32], fork: Int, start: Int, width: Int, array: MLMultiArray)?
+    for pass in 0..<(long ? 24 : medium ? 10 : 4) {
       try Task.checkCancellation()
-      let ids = prompt + draft
+      var ids = prompt + draft
       guard let tree = treeModel(for: ids.count) else { return nil }
-      let output = try predictTree(tree.model, ids: ids, parents: ids.indices.map { $0 - 1 }, width: tree.width)
-      decodeSteps += 1
-      let array = try Self.logitsArray(output)
+      let array: MLMultiArray
+      var rowShift = 0
+      var fork = Int.max
+      if let hit = predicted, hit.width == tree.width, hit.tokens == draft {
+        // The normal pass independently produced exactly this path. Reuse
+        // its logits from the same prompt, mask ancestry and model width.
+        array = hit.array
+        fork = hit.fork
+        rowShift = hit.start - prompt.count - fork
+        verificationHits += 1
+        predicted = nil
+      } else {
+        predicted = nil
+        var parents = ids.indices.map { $0 - 1 }
+        let branch =
+          pass == 0
+          ? verificationHint?.branch(
+            context: context, reading: reading, draft: draft, room: tree.width - ids.count) : nil
+        let start = ids.count
+        if let branch {
+          for token in branch.tail {
+            parents.append(ids.count == start ? prompt.count + branch.fork - 1 : ids.count - 1)
+            ids.append(token)
+          }
+        }
+        let output = try predictTree(tree.model, ids: ids, parents: parents, width: tree.width)
+        decodeSteps += 1
+        array = try Self.logitsArray(output)
+        if let branch {
+          predicted = (Array(draft.prefix(branch.fork)) + branch.tail, branch.fork, start, tree.width, array)
+        }
+      }
       var next = Array(draft.prefix(fixed))
       var done = false
       var original: [GenmaiConstraint.State] = []
       if medium {
         var cursor = state
         for id in draft.dropFirst(fixed) {
-          guard let step = constraint.transitions(from: cursor, vocabulary: vocabulary, eos: Int(eos))[Int(id)] else {
+          guard let step = transitions(cursor)[Int(id)] else {
             break
           }
           original.append(step)
@@ -440,8 +506,9 @@ public final class GenmaiCoreMLModel {
         let lp = bytes.bindMemory(to: Float.self)
         var local = state
         for j in fixed...draft.count {
-          let offset = (prompt.count - 1 + j) * vocabSize
-          let choices = constraint.transitions(from: local, vocabulary: vocabulary, eos: Int(eos))
+          let row = prompt.count - 1 + j + (j > fork ? rowShift : 0)
+          let offset = row * vocabSize
+          let choices = transitions(local)
           guard
             let id = choices.keys.max(by: {
               let a = lp[offset + $0]
@@ -484,6 +551,22 @@ public final class GenmaiCoreMLModel {
           }
         }
       }
+      if pass == 0 {
+        verificationHint =
+          !done && next != draft
+          ? VerificationHint(context: context, reading: reading, original: draft, corrected: next) : nil
+        // A failed verification can fall back to beam search. Its first
+        // distribution depends only on the prompt, never on the draft.
+        if treeModel(for: prompt.count)?.width == tree.width {
+          let start = (prompt.count - 1) * vocabSize
+          fallbackRow = (
+            prompt,
+            array.withUnsafeBytes {
+              Array($0.bindMemory(to: Float.self)[start..<(start + vocabSize)])
+            }
+          )
+        }
+      }
       guard score.isFinite, score >= (medium ? -Float(reading.count) / 14 : -1),
         margin >= (long ? 0.05 : medium ? 0.15 : 1)
       else { return nil }
@@ -508,7 +591,7 @@ public final class GenmaiCoreMLModel {
       if medium && seed != text && abs(seed.count - text.count) <= 1 {
         var reachable: GenmaiConstraint.State = [0]
         for id in tokenizer.encode(seed) {
-          guard let next = constraint.transitions(from: reachable, vocabulary: vocabulary, eos: Int(eos))[Int(id)]
+          guard let next = transitions(reachable)[Int(id)]
           else {
             reachable = []
             break
@@ -845,6 +928,10 @@ public final class GenmaiCoreMLModel {
     if let firstLogProbs {
       if !useTree { _ = try prefill(ids) }
       lp = firstLogProbs
+    } else if useTree, let row = fallbackRow, row.prompt == ids {
+      lp = row.logits
+      fallbackHits += 1
+      fallbackRow = nil
     } else if useTree {
       let started = Date()
       lp = try treeLogits(prompt: ids, paths: [[]], live: [0])

@@ -45,6 +45,8 @@ public actor GenmaiConverter {
   private let model: GenmaiCoreMLModel
   public nonisolated let loadSeconds: Double
   public nonisolated let tokenizer: GenmaiTokenizer
+  package var supportsSentenceVerification: Bool { model.hasSentenceModels && model.config.rows == beamWidth }
+  package var promptCapacity: Int { model.config.promptSlots }
 
   /// Loads the Core ML model in `directory` (`GenmaiCoreMLModel`). The first load on a Mac compiles the model for
   /// the Neural Engine; the system caches that.
