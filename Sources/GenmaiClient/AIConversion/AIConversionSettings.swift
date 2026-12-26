@@ -132,18 +132,15 @@ public enum AIModelStatus: Equatable, Sendable {
   case found(URL, info: GenmaiModelInfo?)
   case missing(URL, missingFiles: [String])
 
-  /// The files every model needs; besides them its Core ML model (`genmai.mlmodelc`).
   public static let requiredFiles = [
-    "config.json", "vocab.txt", "relwords.json", "lex.bin", AIModelInstaller.coreMLConfigFileName,
+    "config.json", "vocab.bin", "relwords.bin", "tokenizer.json", "lex.safetensors", "reader.mlmodelc",
+    "decoder.mlmodelc", AIModelInstaller.coreMLConfigFileName,
   ]
-
   public static func check(_ directory: URL) -> AIModelStatus {
-    var missing = requiredFiles.filter {
+    let missing = requiredFiles.filter {
       !FileManager.default.fileExists(atPath: directory.appending(path: $0).path)
     }
-    if !FileManager.default.fileExists(atPath: directory.appending(path: "genmai.mlmodelc").path) {
-      missing.append("genmai.mlmodelc")
-    }
+
     return missing.isEmpty
       ? .found(directory, info: GenmaiModelInfo.load(from: directory)) : .missing(directory, missingFiles: missing)
   }
@@ -170,7 +167,7 @@ public enum AIModelStatus: Equatable, Sendable {
   /// Identifies the installed model (size and modification date of the Core ML model's files): changes when the
   /// model is replaced, so that the IME reloads it.
   public static func identity(_ directory: URL) -> String? {
-    let names = requiredFiles + ["genmai.mlmodelc"]
+    let names = requiredFiles
     let parts = names.compactMap { name -> String? in
       guard
         let attributes = try? FileManager.default.attributesOfItem(atPath: directory.appending(path: name).path),

@@ -98,6 +98,7 @@ public enum AppScreen: String, CaseIterable, Sendable {
   case updateDialog = "update_dialog"
   /// Not in Mozc: the welcome window (opened once by the installer).
   case welcome
+  case modelUpgrade = "model_upgrade"
 
   /// Maps `Output.LaunchToolMode` to the app screen string (client/client.cc LaunchToolWithProtoBuf).
   public init?(_ mode: Output.ToolMode) {

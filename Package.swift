@@ -30,9 +30,10 @@ let package = Package(
     .executable(name: "GenmaiIME", targets: ["GenmaiIME"]),
     .executable(name: "GenmaiApp", targets: ["GenmaiApp"]),
     .executable(name: "GenmaiUninstaller", targets: ["GenmaiUninstaller"]),
-    // genmai: dictionary candidate ranking (BERT on Core ML).
+    // genmai: dictionary candidate ranking (Reader and Decoder on Core ML).
     .library(name: "GenmaiAI", targets: ["GenmaiAI"]),
     .executable(name: "genmai-cli", targets: ["genmai-cli"]),
+    .executable(name: "genmai-coreml", targets: ["genmai-coreml"]),
     // The genmai model as the IME's AI conversion augmenter (GenmaiClient's AIConversionHook).
     .library(name: "GenmaiAIClient", targets: ["GenmaiAIClient"]),
     // iOS: the keyboard logic (ios/ios_engine + its client; also builds and is tested on macOS), the keyboard
@@ -112,8 +113,12 @@ let package = Package(
       dependencies: ["GenmaiBase"],
       swiftSettings: swiftSettings
     ),
-    // genmai AI converter (BERT on Core ML). Independent of the conversion engine.
-    .target(name: "GenmaiAI", swiftSettings: swiftSettings),
+    // genmai AI converter (Reader and Decoder on Core ML). Uses the live IME dictionary.
+    .target(
+      name: "GenmaiAI", dependencies: ["GenmaiBase", "GenmaiClient", "GenmaiCore"], swiftSettings: swiftSettings),
+    .executableTarget(
+      name: "genmai-coreml", dependencies: ["GenmaiBase", "GenmaiAI", "GenmaiCore", "GenmaiClient"],
+      path: "Tools/coreml", resources: [.copy("Graphs")], swiftSettings: swiftSettings),
     // AI conversion in the IME: GenmaiAugmenter (ConversionAugmenter of GenmaiClient's AIConversionHook).
     .target(name: "GenmaiAIClient", dependencies: ["GenmaiAI", "GenmaiClient"], swiftSettings: swiftSettings),
     .target(
@@ -138,6 +143,8 @@ let package = Package(
       swiftSettings: swiftSettings
     ),
     .testTarget(name: "GenmaiAITests", dependencies: ["GenmaiAI"], swiftSettings: swiftSettings),
+    .testTarget(
+      name: "CoreMLToolTests", dependencies: ["genmai-coreml", "GenmaiClient"], swiftSettings: swiftSettings),
     .testTarget(
       name: "GenmaiAIClientTests",
       dependencies: ["GenmaiAIClient", "GenmaiAI", "GenmaiClient", "GenmaiCore", "GenmaiBase", "GenmaiProtocol"],

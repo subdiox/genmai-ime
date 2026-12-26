@@ -45,7 +45,7 @@ public final class AIReadingChecker: Sendable {
   ]
 
   /// Builds the checker from the data set: a second instance of the system dictionary with the reverse lookup
-  /// index (~0.1 s, ~20 MB).
+  /// index for matching written forms to readings.
   public init(dataManager: DataManager) throws {
     systemDictionary = try SystemDictionary.Builder(image: dataManager.getSystemDictionaryData())
       .setOptions(.enableReverseLookupIndex).build()

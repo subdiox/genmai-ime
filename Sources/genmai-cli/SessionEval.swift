@@ -1,8 +1,8 @@
 // genmai-cli session-eval: AI conversion through the real IME session layer.
 //
-//   genmai-cli session-eval [--plain-only] [--mitsume-worker PATH --model DIR --settle idle [--mitsume-dictionary]] [--timeout-ms N] [--candidates N] [--settle none|idle] [--limit N] [--errors]
+//   genmai-cli session-eval [--plain-only|--ai-only] [--mitsume-worker PATH --model DIR --settle idle [--mitsume-dictionary]] [--timeout-ms N] [--candidates N] [--settle none|idle] [--limit N] [--errors]
 //                           [--typing-ms N[,N...]] [--space-delay-ms N] [--out-dir DIR] [--profile-copy DIR]
-//                           [--trace] [--debug-log] [--no-reading-check]
+//                           [--trace] [--suggestion-timing] [--prepare-prefix] [--debug-log] [--no-reading-check]
 //                           <anco-format set.json>...
 //
 // Every item is typed into a `SessionHandlerBackend` (Mozc Engine + SessionHandler) as direct kana input
@@ -68,6 +68,8 @@ final class SessionEvalRunner {
   let typingInterval: Duration?
   let spaceDelay: Duration
   let client: InProcessClient
+  var suggestionTiming = false
+  var preparePrefix = false
   let trace: Bool
 
   init(
@@ -109,6 +111,7 @@ final class SessionEvalRunner {
     let typingStart = clock.now
     let busy0 = GenmaiConverter.busySeconds
     var keys = 0
+    let count = item.query.count
     for c in item.query {
       if let typingInterval, keys > 0 {
         try? await clock.sleep(until: typingStart + typingInterval * keys)
@@ -116,10 +119,34 @@ final class SessionEvalRunner {
       var key = KeyEvent()
       key.keyString = String(c)
       key.mode = .hiragana
+      if preparePrefix && keys + 1 == count { await hook?.genmai?.waitForPreparation() }
+      let lastKey = suggestionTiming && keys + 1 == count ? clock.now : nil
       let output = client.sendKey(key, context: first ? context : nil)
       first = false
       keys += 1
       preedit = output?.preedit.segment.map(\.value).joined() ?? preedit
+      if let lastKey, let output {
+        let keyEnd = clock.now
+        var suggestion = output
+        var ready = keyEnd
+        if output.hasCandidateWindow, output.candidateWindow.category == .suggestion,
+          let update = hook?.suggestionUpdate(), await update.value
+        {
+          ready = clock.now
+          var command = SessionCommand()
+          command.type = .moveCursor
+          command.cursorPosition = output.preedit.cursor
+          suggestion = client.sendCommand(command) ?? output
+        }
+        let end = clock.now
+        func ms(_ t: ContinuousClock.Instant) -> Double {
+          let (seconds, attos) = (t - lastKey).components
+          return Double(seconds) * 1000 + Double(attos) / 1e15
+        }
+        print(
+          String(format: "suggestion key=%.2f ready=%.2f total=%.2f", ms(keyEnd), ms(ready), ms(end)),
+          suggestion.candidateWindow.candidate.first?.value ?? "—")
+      }
       if trace, let output {
         Self.printSuggestions(preedit, output)
         // the input controller's AI suggestion refresh: await the AI result of this composition, then
@@ -234,7 +261,9 @@ func runSessionEval(_ arguments: [String]) async {
   let worker = option("--mitsume-worker")
   let preferDictionary = flag("--mitsume-dictionary")
   if preferDictionary && worker == nil { fail("--mitsume-dictionary requires --mitsume-worker") }
+  let aiOnly = flag("--ai-only")
   let plainOnly = flag("--plain-only")
+  if aiOnly && plainOnly { fail("Choose either --ai-only or --plain-only") }
   if plainOnly && worker != nil { fail("--plain-only cannot evaluate Mitsume") }
   let outDir = option("--out-dir")
   let model = option("--model")
@@ -246,11 +275,13 @@ func runSessionEval(_ arguments: [String]) async {
   let spaceDelay = option("--space-delay-ms").flatMap(Int.init) ?? 0
   let profileCopy = option("--profile-copy")
   let trace = flag("--trace")
+  let preparePrefix = flag("--prepare-prefix")
+  let suggestionTiming = flag("--suggestion-timing")
   let debugLog = flag("--debug-log")
   let readingCheck = !flag("--no-reading-check")
   if args.isEmpty {
     fail(
-      "usage: genmai-cli session-eval [--plain-only] [--mitsume-worker PATH --model DIR --settle idle [--mitsume-dictionary]] [--timeout-ms N] [--settle none|idle] [--typing-ms N[,N]] [--space-delay-ms N] [--errors] [--out-dir D] <set.json>..."
+      "usage: genmai-cli session-eval [--plain-only] [--mitsume-worker PATH --model DIR --settle idle [--mitsume-dictionary]] [--timeout-ms N] [--settle none|idle] [--typing-ms N[,N]] [--space-delay-ms N] [--suggestion-timing] [--prepare-prefix] [--errors] [--out-dir D] <set.json>..."
     )
   }
 
@@ -281,8 +312,8 @@ func runSessionEval(_ arguments: [String]) async {
   }
   SystemUtil.setUserProfileDirectory(profile.path)
 
-  let plain = SessionHandlerBackend()
-  guard plain.isAvailable else {
+  let plain = aiOnly ? nil : SessionHandlerBackend()
+  if let plain, !plain.isAvailable {
     fail("the Genmai engine is not available: \(String(describing: plain.loadError))")
   }
   var aiRun: (SessionHandlerBackend, AIConversionHook)?
@@ -329,6 +360,8 @@ func runSessionEval(_ arguments: [String]) async {
           "settle \(settle.rawValue)"))
     }
     let ai = SessionHandlerBackend(aiHook: hook)
+    guard ai.isAvailable else { fail("the Genmai engine is not available") }
+    await hook.genmai?.waitUntilLoaded()
     await hook.waitForReadingCheck()
     if worker == nil {
       print(
@@ -341,8 +374,10 @@ func runSessionEval(_ arguments: [String]) async {
   for path in args {
     var items = (try? loadSet(path)) ?? []
     if let limit { items = Array(items.prefix(limit)) }
+    guard !items.isEmpty else { fail("No readable benchmark items in \(path)") }
     let name = URL(filePath: path).deletingPathExtension().lastPathComponent
-    var runs: [(String, SessionHandlerBackend, AIConversionHook?, Int?)] = [("plain", plain, nil, nil)]
+    var runs: [(String, SessionHandlerBackend, AIConversionHook?, Int?)] = []
+    if let plain { runs.append(("plain", plain, nil, nil)) }
     if let (ai, hook) = aiRun {
       if typingIntervals.isEmpty {
         runs.append(("ai", ai, hook, nil))
@@ -354,6 +389,8 @@ func runSessionEval(_ arguments: [String]) async {
       let runner = SessionEvalRunner(
         backend: backend, hook: h, settle: settle, typingInterval: typing.map { .milliseconds($0) },
         spaceDelay: .milliseconds(spaceDelay), trace: trace)
+      runner.suggestionTiming = suggestionTiming
+      runner.preparePrefix = preparePrefix
       var sources: [GenmaiAugmenter.ConvertSource: Int] = [:]
       var busyTyping = 0.0
       var busyConversion = 0.0
@@ -452,10 +489,11 @@ func runSessionEval(_ arguments: [String]) async {
       if preeditMismatch > 0 {
         print("   warning: \(preeditMismatch) items' preedit differs from the reading")
       }
-      if mode.hasPrefix("ai") {
-        let f = physicalFootprintMB()
-        print(String(format: "   process footprint %.0f MB (peak %.0f MB)", f.current, f.peak))
-      }
+      let f = physicalFootprintMB()
+      print(
+        String(
+          format: "   Space median %.2f ms, p95 %.2f ms; process footprint %.1f MiB (peak %.1f MiB)", median(latencies),
+          percentile(latencies, 0.95), f.current, f.peak))
       if showErrors {
         for line in errors { print(line) }
       }

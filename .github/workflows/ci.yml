@@ -63,7 +63,7 @@ jobs:
 
       - name: Lint (swift-format)
         run: |
-          find Sources Tests iOS Package.swift -name '*.swift' -not -path 'Sources/GenmaiProtocol/*' -print0 \
+          find Sources Tests iOS Tools/coreml Package.swift -name '*.swift' -not -path 'Sources/GenmaiProtocol/*' -print0 \
             | xargs -0 xcrun swift-format lint --strict
 
       - name: Restore build cache

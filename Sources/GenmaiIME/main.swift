@@ -78,7 +78,7 @@ func ms(_ duration: Duration) -> String {
 /// Suspends until the model load of `hook` has finished, or at most `timeout` (the load continues after a
 /// timeout; the caller then sees the `.loading` status).
 @MainActor
-func waitForAIModel(_ hook: AIConversionHook, timeout: Duration = .seconds(60)) async {
+func waitForAIModel(_ hook: AIConversionHook, timeout: Duration = .seconds(180)) async {
   guard let genmai = hook.genmai else { return }
   let (finished, continuation) = AsyncStream<Void>.makeStream()
   Task {
@@ -253,6 +253,16 @@ func runInputMethod() -> Int32 {
     print(kUsage)
     return 0
   }
+  if arguments.first == "--prepare_model" {
+    guard arguments.count == 2, let path = arguments.last else { return 1 }
+    do {
+      try AIModelInstaller.prepareFunctions(at: URL(filePath: path))
+      return 0
+    } catch {
+      NSLog("Genmai: model preparation failed: %@", error.localizedDescription)
+      return 1
+    }
+  }
   if arguments.contains("--register_input_source") {
     registerInputSource()
     return 0
@@ -303,6 +313,10 @@ func runInputMethod() -> Int32 {
   let environment = GenmaiIMEEnvironment.shared
   _ = environment.renderer
   environment.start()
+
+  if AIModelUpgrade.shouldOffer() {
+    MacAppLauncher().openApp(mode: AppScreen.modelUpgrade.rawValue, extraArg: "", environment: [:])
+  }
 
   // Not in Mozc: the daily update check (if enabled in the settings).
   let checker = GenmaiUpdateChecker()

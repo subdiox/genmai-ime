@@ -513,8 +513,8 @@ func conversionRequest() -> ConversionRequest {
     defer { try? FileManager.default.removeItem(at: dir) }
     #expect(
       AIModelStatus.check(dir)
-        == .missing(dir, missingFiles: AIModelStatus.requiredFiles + ["genmai.mlmodelc"]))
-    for f in AIModelStatus.requiredFiles + ["genmai.mlmodelc"] {
+        == .missing(dir, missingFiles: AIModelStatus.requiredFiles))
+    for f in AIModelStatus.requiredFiles {
       try Data().write(to: dir.appending(path: f))
     }
     let status = AIModelStatus.check(dir)
@@ -551,26 +551,28 @@ func conversionRequest() -> ConversionRequest {
   /// Excerpts of the Hugging Face API answers for subdiox/genmai-90M.
   static let refs = Data(
     #"""
-    {"tags":[{"name":"v1.2.0"},{"name":"v2.0.0"},{"name":"v2.0.0-coreml"},{"name":"v2.10.0-coreml"},{"name":"v2.2.0-coreml"},{"name":"v3.0.0-coreml"}]}
+    {"tags":[{"name":"v1.2.0"},{"name":"v2.0.0"},{"name":"v2.0.0-coreml"},{"name":"v2.1.2-coreml"},{"name":"v2.10.0-coreml"},{"name":"v2.2.0-coreml"},{"name":"v3.0.0-coreml"}]}
     """#.utf8)
   static let tree = Data(
     #"""
     [{"type":"file","oid":"a6344aa","size":1519,"path":".gitattributes"},
     {"type":"file","oid":"70bb1e6b8b32086b8bccd5dcbb6d84ef3847669e","size":921,"path":"config.json"},
     {"type":"file","oid":"0695e41","size":1238046208,"lfs":{"oid":"e1ac64258359389b0451bdc521593cba825635baa08b2650a1140678a01396f6","size":1238046208,"pointerSize":135},"path":"model.safetensors"},
-    {"type":"file","oid":"z1","size":282924021,"lfs":{"oid":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","size":282924021,"pointerSize":134},"path":"model-bert-coreml.zip"},
-    {"type":"file","oid":"ac7a91b3c4480c983debf6cc9c4d3d482c350fbf","size":394106,"path":"vocab.txt"},{"type":"file","oid":"test","size":100,"path":"relwords.json"}]
+    {"type":"file","oid":"z1","size":282924021,"lfs":{"oid":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","size":282924021,"pointerSize":134},"path":"genmai-2.1.2-coreml-int8.zip"},
+    {"type":"file","oid":"ac7a91b3c4480c983debf6cc9c4d3d482c350fbf","size":394106,"path":"vocab.bin"},{"type":"file","oid":"test","size":100,"path":"relwords.bin"}]
     """#.utf8)
 
-  @Test func releaseTagsNewestFirst() throws {
+  @Test func releaseTagsRequireSupportedArchitecture() throws {
     let tags = try GenmaiModelRelease.releaseTags(Self.refs)
-    #expect(tags.map(\.tag) == ["v2.10.0-coreml", "v2.2.0-coreml", "v2.0.0-coreml"])
-    #expect(tags.map(\.version) == ["2.10.0", "2.2.0", "2.0.0"])
+    #expect(tags.map(\.tag) == ["v2.1.2-coreml"])
+    #expect(tags.map(\.version) == ["2.1.2"])
     #expect(GenmaiModelRelease.version(ofTag: "1.2") == nil)
     #expect(GenmaiModelRelease.version(ofTag: "v2.0.1") == "2.0.1")
     #expect(GenmaiModelRelease.version(ofTag: "v2.0.0-coreml") == nil)
     #expect(GenmaiModelRelease.modelVersion(ofTag: "v2.0.0-coreml", appVersion: "1.3.0") == nil)
-    #expect(GenmaiModelRelease.modelVersion(ofTag: "v2.0.0-coreml", appVersion: "2.0.0") == "2.0.0")
+    #expect(GenmaiModelRelease.modelVersion(ofTag: "v2.0.0-coreml", appVersion: "2.0.0") == nil)
+    #expect(GenmaiModelRelease.modelVersion(ofTag: "v2.1.2-coreml", appVersion: "1.2.3") == nil)
+    #expect(GenmaiModelRelease.modelVersion(ofTag: "v2.1.2-coreml", appVersion: "2.0.0") == "2.1.2")
     #expect(GenmaiModelRelease.modelVersion(ofTag: "v2.0.0") == nil)
     #expect(GenmaiModelRelease.compareVersions("0.9.9", "0.10.0") == .orderedAscending)
     #expect(GenmaiModelRelease.compareVersions("1.0.0", "1.0.0") == .orderedSame)
@@ -579,27 +581,27 @@ func conversionRequest() -> ConversionRequest {
   /// Only config, vocabulary, lexical indices and the Core ML model are downloaded (not the fp32 weights).
   @Test func filesWithChecksums() throws {
     let files = try GenmaiModelRelease.files(Self.tree)
-    #expect(files.map(\.name) == ["config.json", "vocab.txt", "relwords.json", "model-bert-coreml.zip"])
+    #expect(files.map(\.name) == ["config.json", "genmai-2.1.2-coreml-int8.zip"])
     #expect(
       files[0] == .init(name: "config.json", size: 921, checksum: .gitBlob("70bb1e6b8b32086b8bccd5dcbb6d84ef3847669e")))
     #expect(
-      files[3]
+      files[1]
         == .init(
-          name: "model-bert-coreml.zip", size: 282_924_021,
+          name: "genmai-2.1.2-coreml-int8.zip", size: 282_924_021,
           checksum: .sha256("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")))
     #expect(throws: AIModelInstallError.self) { try GenmaiModelRelease.files(Data("[]".utf8)) }
     let r = GenmaiModelRelease(
       info: GenmaiModelInfo(version: "1.0.0", repository: "subdiox/genmai-90M", revision: "v1.0.0"), files: files)
-    #expect(r.downloadSize == 1021 + 394_106 + 282_924_021)
+    #expect(r.downloadSize == 921 + 282_924_021)
     #expect(
-      r.url(of: files[3]).absoluteString
-        == "https://huggingface.co/subdiox/genmai-90M/resolve/v1.0.0/model-bert-coreml.zip"
+      r.url(of: files[1]).absoluteString
+        == "https://huggingface.co/subdiox/genmai-90M/resolve/v1.0.0/genmai-2.1.2-coreml-int8.zip"
     )
     // a release without the Core ML model cannot be installed
     let fp32Only = Data(
-      String(decoding: Self.tree, as: UTF8.self).replacing("model-bert-coreml.zip", with: "other.zip").utf8)
+      String(decoding: Self.tree, as: UTF8.self).replacing("genmai-2.1.2-coreml-int8.zip", with: "other.zip").utf8)
     #expect(throws: AIModelInstallError.self) { try GenmaiModelRelease.files(fp32Only) }
-    #expect(GenmaiModelRelease.isSupportedCoreML(config: Data(#"{"format": "genmai-bert-2"}"#.utf8)))
+    #expect(GenmaiModelRelease.isSupportedCoreML(config: Data(#"{"format": "genmai-hybrid-2"}"#.utf8)))
     #expect(!GenmaiModelRelease.isSupportedCoreML(config: Data(#"{"format": "genmai-coreml-1"}"#.utf8)))
   }
 
@@ -609,10 +611,10 @@ func conversionRequest() -> ConversionRequest {
     defer { try? FileManager.default.removeItem(at: dir) }
     let source = dir.appending(path: "source")
     try FileManager.default.createDirectory(
-      at: source.appending(path: "genmai_0.mlpackage"), withIntermediateDirectories: true)
-    try Data("{}".utf8).write(to: source.appending(path: "genmai_0.mlpackage/Manifest.json"))
+      at: source.appending(path: "decoder.mlpackage"), withIntermediateDirectories: true)
+    try Data("{}".utf8).write(to: source.appending(path: "decoder.mlpackage/Manifest.json"))
     try Data(#"{"format": "genmai-coreml-1"}"#.utf8).write(to: source.appending(path: "genmai_coreml.json"))
-    let archive = dir.appending(path: "model-bert-coreml.zip")
+    let archive = dir.appending(path: "genmai-2.1.2-coreml-int8.zip")
     let zip = Process()
     zip.executableURL = URL(filePath: "/usr/bin/ditto")
     zip.arguments = ["-c", "-k", source.path, archive.path]
@@ -628,9 +630,9 @@ func conversionRequest() -> ConversionRequest {
     #expect(status == 0)
     let out = dir.appending(path: "out")
     try ZipArchive.extract(archive, to: out)
-    #expect(FileManager.default.fileExists(atPath: out.appending(path: "genmai_0.mlpackage").path))
+    #expect(FileManager.default.fileExists(atPath: out.appending(path: "decoder.mlpackage").path))
     #expect(FileManager.default.fileExists(atPath: out.appending(path: "genmai_coreml.json").path))
-    #expect(try Data(contentsOf: out.appending(path: "genmai_0.mlpackage/Manifest.json")) == Data("{}".utf8))
+    #expect(try Data(contentsOf: out.appending(path: "decoder.mlpackage/Manifest.json")) == Data("{}".utf8))
     #expect(throws: (any Error).self) { try ZipArchive.extract(dir.appending(path: "missing.zip"), to: out) }
     try Data("not a zip".utf8).write(to: dir.appending(path: "bad.zip"))
     #expect(throws: ZipArchive.Failure.notAZip) { try ZipArchive.extract(dir.appending(path: "bad.zip"), to: out) }
@@ -638,12 +640,38 @@ func conversionRequest() -> ConversionRequest {
 
   @Test func compatibility() {
     let config =
-      #"{"model_type":"bert","architectures":["Converter"],"hidden_act":"gelu","num_hidden_layers":12,"hidden_size":768,"num_attention_heads":12,"intermediate_size":2304,"max_position_embeddings":64,"vocab_size":6930,"type_vocab_size":2,"pad_token_id":0}"#
+      #"{"model_type":"gpt2","architectures":["Converter"],"genmai_version":"2.1.2","genmai_variant":"swift100","genmai_prompt_format":"zenzlc-dict1","genmai_lexicon":"lex.safetensors","n_embd":768,"n_layer":12,"n_head":12,"n_positions":1024,"vocab_size":6000,"bos_token_id":2,"eos_token_id":3}"#
     #expect(GenmaiModelRelease.isCompatible(config: Data(config.utf8)))
-    #expect(!GenmaiModelRelease.isCompatible(config: Data(config.replacing("6930", with: "6000").utf8)))
+    #expect(!GenmaiModelRelease.isCompatible(config: Data(config.replacing("6000", with: "6930").utf8)))
     #expect(
       !GenmaiModelRelease.isCompatible(
         config: Data(#"{"model_type":"gpt2","genmai_prompt_format":"zenzlc-dict1"}"#.utf8)))
+  }
+
+  @Test func prepareFailureRestoresPreviousModel() async throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+    let stage = root.appending(path: "staging")
+    try fm.createDirectory(at: stage, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: root) }
+    for name in AIModelInstaller.installedFiles {
+      try Data("old".utf8).write(to: root.appending(path: name))
+      try Data("new".utf8).write(to: stage.appending(path: name))
+    }
+    try Data("keep".utf8).write(to: root.appending(path: "other"))
+    do {
+      try await AIModelInstaller.publish(stage, to: root) {
+        #expect(!AIModelStatus.check(root).isFound)
+        #expect(try Data(contentsOf: root.appending(path: "reader.mlmodelc")) == Data("new".utf8))
+        throw CancellationError()
+      }
+      Issue.record("Expected cancellation")
+    } catch is CancellationError {}
+    #expect(AIModelStatus.check(root).isFound)
+    for name in AIModelInstaller.installedFiles {
+      #expect(try Data(contentsOf: root.appending(path: name)) == Data("old".utf8))
+    }
+    #expect(try Data(contentsOf: root.appending(path: "other")) == Data("keep".utf8))
   }
 
   @Test func checksums() async throws {
@@ -1102,6 +1130,27 @@ struct AIConversionHookTests {
       #expect(ai.client.sendCommand(submit)?.result.value == "箸を渡る")
       hook.apply(AIConversionSettings(enabled: false))
       #expect(Self.suggestions(ai.type("hashiwowataru")).contains("箸を渡る"))
+    }
+  }
+
+  @Test func pendingSuggestionDoesNotReplaceANewerComposition() async throws {
+    try await withScopedProfile {
+      let fake = FakeAugmenter { _, _ in [] }
+      let (ai, hook) = makeAI(fake)
+      let finish = fake.startBackground(reading: "はし", context: "", texts: ["箸"])
+      _ = ai.type("hashi")
+      let update = try #require(hook.suggestionUpdate())
+      #expect(fake.prepared.filter { $0.reading == "はし" }.count == 1)
+      let typed = try #require(ai.type("rimasu"))
+      finish()
+      #expect(await update.value)
+      var refresh = SessionCommand()
+      refresh.type = .moveCursor
+      refresh.cursorPosition = typed.preedit.cursor
+      let refreshed = ai.client.sendCommand(refresh)
+      #expect(refreshed?.preedit == typed.preedit)
+      #expect(Self.suggestions(refreshed).first != "箸")
+      #expect(hook.suggestionUpdate() == nil)
     }
   }
 

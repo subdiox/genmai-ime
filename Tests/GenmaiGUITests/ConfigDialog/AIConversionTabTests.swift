@@ -58,7 +58,7 @@ import Testing
   /// Fake model files (as `AIModelStatus.check` sees an installed model).
   nonisolated static func makeModel(in directory: URL, info: GenmaiModelInfo? = nil) throws {
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-    for f in AIModelStatus.requiredFiles + ["genmai.mlmodelc"] {
+    for f in AIModelStatus.requiredFiles {
       try Data().write(to: directory.appending(path: f))
     }
     try info?.save(to: directory)
@@ -81,19 +81,17 @@ import Testing
     model.refreshAIModelStatus()
     // The folder is not shown: it is managed by the installer.
     #expect(
-      AIStrings.modelStatus(model.aiModelStatus(), language: .japanese) == "バージョン 2.1.0 がインストールされています。")
+      AIStrings.modelStatus(model.aiModelStatus(), language: .japanese) == "バージョン 2.1.2 がインストールされています。")
     #expect(
       AIStrings.rowStatus(model.aiModelStatus(), language: .english)
-        == "Version 2.1.0 installed")
+        == "Version 2.1.2 installed")
   }
 
   nonisolated static let release = GenmaiModelRelease(
-    info: GenmaiModelInfo(version: "2.1.0", repository: "subdiox/genmai-90M", revision: "v2.1.0-coreml"),
+    info: GenmaiModelInfo(version: "2.1.2", repository: "subdiox/genmai-90M", revision: "v2.1.2-coreml"),
     files: [
       .init(name: "config.json", size: 10, checksum: .gitBlob("00")),
-      .init(name: "vocab.txt", size: 10, checksum: .gitBlob("00")),
-      .init(name: "relwords.json", size: 10, checksum: .gitBlob("00")),
-      .init(name: "model-bert-coreml.zip", size: 1000, checksum: .sha256("00")),
+      .init(name: "genmai-2.1.2-coreml-int8.zip", size: 1000, checksum: .sha256("00")),
     ])
   nonisolated static let smallRelease = GenmaiModelRelease(
     info: GenmaiModelInfo(version: "2.0.1", repository: "subdiox/genmai-90M", revision: "v2.0.1-coreml"),
@@ -189,10 +187,12 @@ import Testing
     model.aiValues.modelDirectory = dir.url.path
     model.aiModelReleaseFetcher = { _ in Self.release }
     await model.checkLatestAIModel(.small)
-    model.aiModelInstaller = { _, _, _ in throw AIModelInstallError.download("model-bert-coreml.zip", status: 404) }
+    model.aiModelInstaller = { _, _, _ in
+      throw AIModelInstallError.download("genmai-2.1.2-coreml-int8.zip", status: 404)
+    }
     model.installAIModel(.small)
     while model.aiModelInstall.isRunning { await Task.yield() }
-    #expect(model.aiModelInstall == .failed("downloading model-bert-coreml.zip failed (HTTP 404)"))
+    #expect(model.aiModelInstall == .failed("downloading genmai-2.1.2-coreml-int8.zip failed (HTTP 404)"))
     #expect(client.reloadCount == 0)
 
     model.aiModelInstaller = { _, _, _ in try await Task.sleep(for: .seconds(60)) }

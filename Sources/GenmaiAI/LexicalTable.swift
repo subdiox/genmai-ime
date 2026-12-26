@@ -1,36 +1,43 @@
 import Foundation
 
-/// The 14M sorted keys and their weights stay in the same memory-mapped file.
-struct LexicalTable {
+// Sorted little-endian pairs of Unicode scalars with a 16-bit identifier.
+struct CompactMap {
   private let data: Data
-  private let count: Int
-  private let words: [String: UInt64]
-
-  init(directory: URL, entries: Int) throws {
-    data = try Data(contentsOf: directory.appending(path: "lex.bin"), options: .alwaysMapped)
-    count = entries
-    guard data.count == entries * 12 else { throw GenmaiError.badModel("lex.bin") }
-    let list = try JSONDecoder().decode(
-      [String].self, from: Data(contentsOf: directory.appending(path: "relwords.json")))
-    guard !list.isEmpty, list.count < 32768 else { throw GenmaiError.badModel("relwords.json") }
-    words = Dictionary(list.enumerated().map { ($1, UInt64($0 + 1)) }, uniquingKeysWith: { _, b in b })
+  init(_ url: URL) throws {
+    data = try Data(contentsOf: url, options: .alwaysMapped)
+    guard !data.isEmpty, data.count % 8 == 0 else { throw GenmaiError.badModel(url.lastPathComponent) }
   }
-
-  func lookup(_ key: UInt64) -> Float {
-    data.withUnsafeBytes { bytes in
+  func id(_ first: Unicode.Scalar, _ second: Unicode.Scalar? = nil) -> UInt64? {
+    let key = UInt64(first.value) << 21 | UInt64(second?.value ?? 0)
+    return data.withUnsafeBytes { raw in
+      let a = raw.bindMemory(to: UInt64.self)
       var lo = 0
-      var hi = count
+      var hi = a.count
       while lo < hi {
         let mid = (lo + hi) / 2
-        let value = bytes.loadUnaligned(fromByteOffset: mid * 8, as: UInt64.self)
-        if value == key { return bytes.loadUnaligned(fromByteOffset: count * 8 + mid * 4, as: Float.self) }
-        if value < key { lo = mid + 1 } else { hi = mid }
+        if a[mid] >> 16 <= key { lo = mid + 1 } else { hi = mid }
       }
-      return 0
+      guard lo > 0, a[lo - 1] >> 16 == key else { return nil }
+      return a[lo - 1] & 65535
     }
   }
-
-  /// The five most recent CJK or katakana pairs, at most four per run.
+  subscript(_ text: String) -> UInt64? {
+    var it = text.unicodeScalars.makeIterator()
+    guard let first = it.next() else { return nil }
+    let second = it.next()
+    guard it.next() == nil else { return nil }
+    return id(first, second)
+  }
+}
+package struct LexicalTable {
+  private let lexicon: CompactLexicon
+  private let words: CompactMap
+  init(directory: URL) throws {
+    lexicon = try CompactLexicon(directory)
+    words = try CompactMap(directory.appending(path: "relwords.bin"))
+  }
+  package func contains(_ text: String) -> Bool { lookup(WordKey.code(text)) > 0 }
+  func lookup(_ key: UInt64) -> Float { lexicon.lookup(key) }
   static func tokens(_ text: String) -> [UInt64] {
     let runs = text.unicodeScalars.suffix(11).split { c in
       !(("一"..."龥").contains(c) || c == "々" || ("ァ"..."ー").contains(c))

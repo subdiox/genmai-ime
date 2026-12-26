@@ -75,7 +75,7 @@ struct GenmaiAugmenterTests {
     let context = "青年誌で描くことが多いが、"
     let scorer = try AIDictionaryScorer(dataManager: OssDataManager.create())
     let converter = try GenmaiConverter(
-      directory: try #require(ModelPaths.modelDirectory), dictionary: GenmaiDictionary(scorer))
+      directory: try #require(ModelPaths.modelDirectory), dictionary: scorer)
     let candidates = try await converter.convert(reading, context: context)
     let direct = candidates.map(\.text)
     // Typing: every prefix is prepared; the last one is converted speculatively after the pause.
@@ -117,7 +117,7 @@ struct GenmaiAugmenterTests {
     let context = "連絡です。"
     let scorer = try AIDictionaryScorer(dataManager: OssDataManager.create())
     let converter = try GenmaiConverter(
-      directory: try #require(ModelPaths.modelDirectory), dictionary: GenmaiDictionary(scorer))
+      directory: try #require(ModelPaths.modelDirectory), dictionary: scorer)
     let t0 = ContinuousClock.now
     let candidates = try await converter.convert(reading, context: context)
     let direct = candidates.map(\.text)

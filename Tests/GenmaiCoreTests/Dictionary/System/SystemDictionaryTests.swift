@@ -429,6 +429,26 @@ struct SystemDictionaryTests {
     }
   }
 
+  @Test func reverseIndexPreservesSingleAndMultipleReadings() throws {
+    let image = DataView(
+      copying: Support.buildImage([
+        tok("きょう", "今日", 100, 1, 1), tok("こんにち", "今日", 200, 1, 1),
+        tok("きょう", "京", 300, 2, 2), tok("けい", "京", 400, 2, 2),
+        tok("みやこ", "京", 500, 1, 1), tok("きょうと", "京都", 600, 1, 1),
+      ]))
+    let scanned = try SystemDictionary.Builder(image: image).build()
+    let indexed = try SystemDictionary.Builder(image: image).setOptions(.enableReverseLookupIndex).build()
+    for value in ["今日", "京", "京都", "未知"] {
+      let expected = SysDicCollectTokenCallback()
+      let actual = SysDicCollectTokenCallback()
+      scanned.lookupReverse(value, callback: expected)
+      indexed.lookupReverse(value, callback: actual)
+      if value != "未知" { #expect(!expected.tokens.isEmpty) }
+      try #require(actual.tokens.count == expected.tokens.count)
+      for (lhs, rhs) in zip(actual.tokens, expected.tokens) { expectTokenEq(lhs, rhs) }
+    }
+  }
+
   @Test func lookupReverseIndex() throws {
     let sourceTokens = textTokens
     let tempDir = try TempDirectory.default().createTempDirectory()

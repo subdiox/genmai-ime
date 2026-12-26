@@ -27,8 +27,8 @@
 //   callback order is identical.
 // - AtomicSharedPtr<ReverseLookupCache> is a Mutex around an
 //   immutable cache object.
-// - The ReverseLookupIndex stores its per-value-id result arrays in one flat
-//   array with offsets (same contents and order as the C++ arrays).
+// - ReverseLookupIndex stores a single key inline or a list of keys in
+//   scan order. The token array supplies each key's byte offset.
 
 import Foundation
 import GenmaiBase
@@ -128,10 +128,6 @@ private struct TokenScanIterator {
     var valueId = -1
     // Index (= key id) for the current token
     var index = 0
-    // Offset from the tokens section beginning.
-    // (token_array_->Get(id_in_key_trie) ==
-    //  token_array_->Get(0) + tokens_offset)
-    var tokensOffset = 0
   }
 
   private enum State {
@@ -176,7 +172,6 @@ private struct TokenScanIterator {
     var readBytes = 0
     result.valueId = -1
     result.index = index
-    result.tokensOffset = tokensOffset
     let isLastToken = !codec.readTokenForReverseLookup(
       bytes, at: base + offset, &result.valueId, &readBytes)
     if isLastToken {
@@ -193,17 +188,9 @@ private struct TokenScanIterator {
   }
 }
 
-private struct ReverseLookupResult: Sendable {
-  // Offset from the tokens section beginning.
-  // (token_array_.Get(id_in_key_trie) == token_array_.Get(0) + tokens_offset)
-  var tokensOffset = -1
-  // Id in key trie
-  var idInKeyTrie = -1
-}
-
 /// `SystemDictionary::ReverseLookupCache`.
 private struct ReverseLookupCache: Sendable {
-  var results: [Int: [ReverseLookupResult]] = [:]
+  var results: [Int: [Int]] = [:]
 
   func isAvailable(_ idSet: Set<Int>) -> Bool {
     // std::all_of(x.begin(), x.end(), .. ) returns true if x is empty
@@ -211,74 +198,76 @@ private struct ReverseLookupCache: Sendable {
     idSet.allSatisfy { results[$0] != nil }
   }
 
-  mutating func emplace(_ id: Int, _ result: ReverseLookupResult) {
+  mutating func emplace(_ id: Int, _ result: Int) {
     results[id, default: []].append(result)
   }
 }
 
 /// `SystemDictionary::ReverseLookupIndex`.
 private final class ReverseLookupIndex: Sendable {
-  // results for value id i: flat[offsets[i]..<offsets[i + 1]]
-  private let offsets: [Int]
-  private let flat: [ReverseLookupResult]
+  // Most values have one key. Store that key directly, and use the bitwise
+  // complement of a list offset for values with multiple keys. Dictionary IDs
+  // fit in 32 bits. TokenArray already stores the byte offset for each key.
+  private let keys: [Int32]
+  private let lists: [Int32]  // count followed by key IDs in token scan order
 
   init(_ codec: SystemDictionaryCodec, _ tokenArray: TokenArray) {
-    // Gets id size.
-    var valueIdMax = -1
-    do {
-      var iter = TokenScanIterator(codec, tokenArray)
-      while !iter.done() {
-        valueIdMax = Swift.max(valueIdMax, iter.get().valueId)
-        iter.next()
+    var size = 0
+    var scan = TokenScanIterator(codec, tokenArray)
+    while !scan.done() {
+      size = max(size, scan.get().valueId + 1)
+      scan.next()
+    }
+
+    // Reuse the counts as the final index, without separate cursor arrays.
+    var keys = [Int32](repeating: 0, count: size)
+    scan = TokenScanIterator(codec, tokenArray)
+    while !scan.done() {
+      let id = scan.get().valueId
+      if id >= 0 { keys[id] += 1 }
+      scan.next()
+    }
+    var listSize = 0
+    for id in keys.indices {
+      let count = keys[id]
+      if count > 1 {
+        keys[id] = ~Int32(listSize)
+        listSize += 1 + Int(count)
+      } else if count == 0 {
+        keys[id] = .min
       }
     }
 
-    precondition(valueIdMax >= 0)
-    let indexSize = valueIdMax + 1
-
-    // Gets result size for each ids.
-    var sizes = [Int](repeating: 0, count: indexSize)
-    do {
-      var iter = TokenScanIterator(codec, tokenArray)
-      while !iter.done() {
-        let result = iter.get()
-        if result.valueId != -1 {
-          sizes[result.valueId] += 1
+    var lists = [Int32](repeating: 0, count: listSize)
+    scan = TokenScanIterator(codec, tokenArray)
+    while !scan.done() {
+      let entry = scan.get()
+      let id = entry.valueId
+      if id >= 0 {
+        if keys[id] >= 0 {
+          keys[id] = Int32(entry.index)
+        } else {
+          let start = Int(~keys[id])
+          lists[start] += 1
+          lists[start + Int(lists[start])] = Int32(entry.index)
         }
-        iter.next()
       }
+      scan.next()
     }
-
-    var offsets = [Int](repeating: 0, count: indexSize + 1)
-    for i in 0..<indexSize {
-      offsets[i + 1] = offsets[i] + sizes[i]
-    }
-
-    // Builds index.
-    var flat = [ReverseLookupResult](repeating: ReverseLookupResult(), count: offsets[indexSize])
-    var filled = [Int](repeating: 0, count: indexSize)
-    do {
-      var iter = TokenScanIterator(codec, tokenArray)
-      while !iter.done() {
-        let result = iter.get()
-        if result.valueId != -1 {
-          // Finds uninitialized result.
-          let pos = offsets[result.valueId] + filled[result.valueId]
-          flat[pos].tokensOffset = result.tokensOffset
-          flat[pos].idInKeyTrie = result.index
-          filled[result.valueId] += 1
-        }
-        iter.next()
-      }
-    }
-    self.offsets = offsets
-    self.flat = flat
+    self.keys = keys
+    self.lists = lists
   }
 
   func fillResultMap(_ idSet: Set<Int>, _ resultMap: inout ReverseLookupCache) {
-    for id in idSet.sorted() {
-      for i in offsets[id]..<offsets[id + 1] {
-        resultMap.emplace(id, flat[i])
+    for id in idSet where keys.indices.contains(id) {
+      let key = keys[id]
+      if key >= 0 {
+        resultMap.emplace(id, Int(key))
+      } else if key != .min {
+        let start = Int(~key)
+        for i in 1...Int(lists[start]) {
+          resultMap.emplace(id, Int(lists[start + i]))
+        }
       }
     }
   }
@@ -938,8 +927,7 @@ public final class SystemDictionary: DictionaryInterface, Sendable {
     while !iter.done() {
       let result = iter.get()
       if result.valueId != -1 && idSet.contains(result.valueId) {
-        cache.emplace(
-          result.valueId, ReverseLookupResult(tokensOffset: result.tokensOffset, idInKeyTrie: result.index))
+        cache.emplace(result.valueId, result.index)
       }
       iter.next()
     }
@@ -948,18 +936,17 @@ public final class SystemDictionary: DictionaryInterface, Sendable {
   private func registerReverseLookupResults(
     _ idSet: Set<Int>, _ cache: ReverseLookupCache, _ callback: any DictionaryCallback
   ) {
-    let encodedTokensOffset = tokenArray.offset(0)
     for valueId in idSet.sorted() {
       guard let range = cache.results[valueId] else { continue }
-      for reverseResult in range {
-        let encodedKey = keyTrie.restoreKeyString(keyId: reverseResult.idInKeyTrie)
+      for keyId in range {
+        let encodedKey = keyTrie.restoreKeyString(keyId: keyId)
         let tokensKey = codec.decodeKey(encodedKey)
         if callback.onKey(tokensKey) != .traverseContinue {
           continue
         }
         var iter = TokenDecodeIterator(
           codec, _valueTrie, frequentPos, tokensKey, tokenArray.bytes,
-          encodedTokensOffset + reverseResult.tokensOffset)
+          tokenArray.offset(keyId))
         while !iter.done() {
           let tokenInfo = iter.get()
           if tokenInfo.token.attributes & Token.Attribute.spellingCorrection != 0

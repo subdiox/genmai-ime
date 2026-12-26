@@ -92,7 +92,7 @@ struct GenmaiApplication: App {
     }
     if mode == .welcome {
       // Once per user: the installer opens it after every installation, updates included.
-      if GenmaiWelcome.wasShown() {
+      if GenmaiWelcome.wasShown() || AIModelUpgrade.shouldOffer() {
         exit(0)
       }
       GenmaiWelcome.markShown()
@@ -101,6 +101,9 @@ struct GenmaiApplication: App {
       exit(0)  // Show() does nothing for an unknown error type
     }
     if !AppSingleton.acquire(mode) {
+      exit(0)
+    }
+    if mode == .modelUpgrade && !AIModelUpgrade.shouldOffer() {
       exit(0)
     }
     self.mode = mode
@@ -121,7 +124,7 @@ struct GenmaiApplication: App {
 
 extension AppScreen {
   /// Windows without a visible title bar (the content has its own heading).
-  var isCompact: Bool { self == .aboutDialog || self == .welcome }
+  var isCompact: Bool { self == .aboutDialog || self == .welcome || self == .modelUpgrade }
   var isResizable: Bool { self == .configDialog || self == .dictionaryTool }
   /// The first size of the resizable windows (the others fit their content).
   var defaultSize: CGSize {
@@ -175,6 +178,8 @@ struct AppWindowContent: View {
       ErrorMessageDialogView(message: ErrorMessageDialog.message(forErrorType: options.errorType) ?? "")
     case .updateDialog:
       UpdateDialogView()
+    case .modelUpgrade:
+      ModelUpgradeView(client: AppClient.shared)
     case .welcome:
       WelcomeView(client: AppClient.shared) { openApp(AppScreen.configDialog.rawValue) }
     }
@@ -189,6 +194,7 @@ struct AppWindowContent: View {
     case .errorMessageDialog: ErrorMessageDialog.title()
     case .updateDialog: UpdateStrings.text(.dialogTitle)
     case .welcome: WelcomeStrings.text(.windowTitle)
+    case .modelUpgrade: WelcomeStrings.text(.upgradeTitle)
     }
   }
 }

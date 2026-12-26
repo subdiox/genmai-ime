@@ -14,11 +14,15 @@
   /// English / Japanese strings of the welcome window.
   public enum WelcomeStrings {
     public enum Key: CaseIterable, Sendable {
-      case windowTitle, title, subtitle, switchTitle, switchDetail, aiTitle, aiDetail, enableAI, later, done,
+      case upgradeTitle, upgradeDetail, windowTitle, title, subtitle, switchTitle, switchDetail, aiTitle, aiDetail,
+        enableAI, later, done,
         checking, downloading, installing, preparing, enabled, failed, settingsHint, openSettings
     }
 
     static let english: [Key: String] = [
+      .upgradeTitle: "AI model update required",
+      .upgradeDetail:
+        "Genmai 2.0 uses a new AI model. Download it to keep using AI conversion. Dictionary conversion is available while you wait. You can also download the model later in Settings › AI.",
       .windowTitle: "Welcome to [ProductName]",
       .title: "Welcome to [ProductName]",
       .subtitle: "Japanese input with on-device AI conversion",
@@ -42,6 +46,9 @@
     ]
 
     static let japanese: [Key: String] = [
+      .upgradeTitle: "AI モデルの更新が必要です",
+      .upgradeDetail:
+        "Genmai 2.0 では AI モデルの構造が新しくなりました。引き続き AI 変換を使うには、新しいモデルをダウンロードしてください。準備中も辞書変換は使えます。あとから「設定」の「AI」でもダウンロードできます。",
       .windowTitle: "[ProductName] へようこそ",
       .title: "[ProductName] へようこそ",
       .subtitle: "端末内の AI で変換する日本語入力",
@@ -302,12 +309,13 @@
     }
   }
 
-  private struct WelcomeAISection: View {
+  struct WelcomeAISection: View {
     let model: WelcomeModel
+    var detail: WelcomeStrings.Key = .aiDetail
 
     var body: some View {
       VStack(alignment: .leading, spacing: 8) {
-        Text(verbatim: WelcomeStrings.text(.aiDetail))
+        Text(verbatim: WelcomeStrings.text(detail))
         switch model.aiState {
         case .off:
           EmptyView()

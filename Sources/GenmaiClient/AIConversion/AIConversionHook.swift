@@ -63,10 +63,29 @@ public final class AIConversionHook: Sendable {
     var committed = ""
     /// The last composition handed to `prepare`.
     var lastReading = ""
+    var startedPrediction: (reading: String, context: String)?
     /// A suggestion was built before its result arrived. The cache can fill
     /// between prediction and the controller asking for the update task.
     var pendingSuggestion: (reading: String, context: String)?
   }
+
+  // A single-use snapshot for the unchanged desktop suggestion. Only a
+  // matching cursor refresh immediately after suggestionUpdate can reuse it.
+  // A Segment is mutable. Keep a private deep copy, expose only a copy out.
+  private struct FrozenSegment: @unchecked Sendable {
+    private let copy: Segment
+    init(_ source: Segment) { copy = source.copy() }
+    func restore(into target: Segment) { target.assign(from: copy) }
+  }
+  private struct Prediction {
+    let session: UInt64
+    let key, reading, context: String
+    let cursor: Int
+    let segment: FrozenSegment
+    var requested = false
+    var refreshing = false
+  }
+  private let prediction = Mutex<Prediction?>(nil)
 
   struct State {
     var settings = AIConversionSettings()
@@ -132,6 +151,7 @@ public final class AIConversionHook: Sendable {
   public var isEnabled: Bool { settings.enabled }
 
   public func apply(_ settings: AIConversionSettings) {
+    prediction.withLock { $0 = nil }
     let s = settings.sanitized
     state.withLock { $0.settings = s }
     debugLog.configure(enabled: s.enabled && s.debugLog)
@@ -166,6 +186,7 @@ public final class AIConversionHook: Sendable {
   /// The user dictionary or the history may have changed (engine reload, history cleared): the learned words are
   /// copied again and costs computed again.
   func dictionaryChanged() {
+    prediction.withLock { $0 = nil }
     let (scorer, learned) = readingCheck.withLock { ($0.scorer, $0.learnedWords) }
     learned?.invalidate()
     scorer?.clearCache()
@@ -266,6 +287,15 @@ public final class AIConversionHook: Sendable {
   }
 
   public func willEvaluate(_ input: Input) {
+    prediction.withLock { saved in
+      if let p = saved, p.requested, !p.refreshing, input.type == .sendCommand,
+        input.command.type == .moveCursor, input.id == p.session, Int(input.command.cursorPosition) == p.cursor
+      {
+        saved?.refreshing = true
+      } else {
+        saved = nil
+      }
+    }
     switch input.type {
     case .sendKey, .testSendKey, .sendCommand:
       break
@@ -277,6 +307,7 @@ public final class AIConversionHook: Sendable {
       s.activeSession = input.id
       var session = s.sessions[input.id] ?? SessionState()
       session.pendingSuggestion = nil
+      session.startedPrediction = nil
       if input.type == .sendCommand && input.command.type == .resetContext {
         session = SessionState()
       }
@@ -299,6 +330,41 @@ public final class AIConversionHook: Sendable {
     }
   }
 
+  func restoreSuggestion(_ request: ConversionRequest, _ segments: Segments) -> Bool {
+    guard request.requestType() == .suggestion, !request.options().incognitoMode,
+      segments.conversionSegmentsSize == 0, isEnabled
+    else { return false }
+    let session = state.withLock { $0.activeSession }
+    return prediction.withLock { saved in
+      guard let p = saved, p.refreshing else { return false }
+      saved = nil
+      guard p.session == session, request.key() == p.key,
+        request.composer().getCursor() == p.cursor,
+        conversionContext(segments) == p.context,
+        CharacterFormManager.getCharacterFormManager().convertPreeditString(
+          request.composer().getQueryForConversion()) == p.reading
+      else { return false }
+      p.segment.restore(into: segments.addSegment())
+      return true
+    }
+  }
+
+  // Overlap AI with dictionary prediction. didEvaluate reconciles the final preedit and context.
+  func beginSuggestion(_ request: ConversionRequest) {
+    guard request.requestType() == .suggestion, augmenter.isReady, isEnabled else { return }
+    let reading = CharacterFormManager.getCharacterFormManager().convertPreeditString(
+      request.composer().getQueryForConversion())
+    guard !reading.isEmpty, !reading.unicodeScalars.contains(where: Self.isRomajiLetter) else { return }
+    let context: String? = state.withLock { s in
+      guard var session = s.sessions[s.activeSession], reading != session.lastReading else { return nil }
+      let context = Self.suffix(session.surrounding + session.committed)
+      session.startedPrediction = (reading, context)
+      s.sessions[s.activeSession] = session
+      return context
+    }
+    if let context { augmenter.prepare(reading: reading, context: context) }
+  }
+
   public func didEvaluate(_ input: Input, _ output: Output?) {
     let sessionID = input.type == .createSession ? (output?.id ?? input.id) : input.id
     if input.type == .deleteSession {
@@ -315,10 +381,13 @@ public final class AIConversionHook: Sendable {
       let reading = Self.compositionReading(output)
       if reading.isEmpty {
         session.lastReading = ""
-      } else if reading != session.lastReading {
+      } else if reading != session.lastReading || session.startedPrediction != nil {
         session.lastReading = reading
-        if s.settings.enabled {
-          prepareRequest = (reading, Self.suffix(session.surrounding + session.committed))
+        let context = Self.suffix(session.surrounding + session.committed)
+        if s.settings.enabled
+          && (session.startedPrediction?.reading != reading || session.startedPrediction?.context != context)
+        {
+          prepareRequest = (reading, context)
         }
       }
       s.sessions[sessionID] = session
@@ -480,8 +549,18 @@ public final class AIConversionHook: Sendable {
     let context = conversionContext(segments)
     guard let raw = augmenter.readyResult(reading: reading, context: context, maxResults: settings.candidateCount)
     else {
-      state.withLock { s in
+      let session = state.withLock { s in
         s.sessions[s.activeSession]?.pendingSuggestion = (reading, context)
+        return s.activeSession
+      }
+      if type == .suggestion, !request.options().incognitoMode,
+        request.composer().getCursor() == request.composer().getLength()
+      {
+        prediction.withLock {
+          $0 = Prediction(
+            session: session, key: request.key(), reading: reading, context: context,
+            cursor: request.composer().getCursor(), segment: FrozenSegment(segments.conversionSegment(0)))
+        }
       }
       return
     }
@@ -541,6 +620,7 @@ public final class AIConversionHook: Sendable {
       return (session.lastReading, context, pending?.reading == session.lastReading && pending?.context == context)
     }
     guard let (reading, context, missed) = request else { return nil }
+    if missed { prediction.withLock { $0?.requested = true } }
     if let update = augmenter.resultUpdate(reading: reading, context: context) { return update }
     if missed, augmenter.readyResult(reading: reading, context: context, maxResults: 1)?.first != nil {
       return Task { true }
@@ -728,7 +808,8 @@ public final class AugmentingConverter: ConverterInterface {
     base.startReverseConversion(segments, key)
   }
   public func startPrediction(_ request: ConversionRequest, _ segments: Segments) -> Bool {
-    let result = base.startPrediction(request, segments)
+    hook.beginSuggestion(request)
+    let result = hook.restoreSuggestion(request, segments) || base.startPrediction(request, segments)
     if result {
       hook.augmentSuggestion(request, segments, base)
     }
@@ -737,6 +818,7 @@ public final class AugmentingConverter: ConverterInterface {
   public func startPredictionWithPreviousSuggestion(
     _ request: ConversionRequest, _ previousSegment: Segment, _ segments: Segments
   ) -> Bool {
+    hook.beginSuggestion(request)
     let result = base.startPredictionWithPreviousSuggestion(request, previousSegment, segments)
     if result {
       hook.augmentSuggestion(request, segments, base)

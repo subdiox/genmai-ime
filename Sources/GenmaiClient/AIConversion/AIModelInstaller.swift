@@ -77,9 +77,16 @@ public struct GenmaiModelRelease: Equatable, Sendable {
     self.files = files
   }
 
-  public static let coreMLArchiveName = "model-bert-coreml.zip"
-  public static let coreMLFormat = "genmai-bert-2"
-  public static let fileNames = ["config.json", "vocab.txt", "relwords.json", coreMLArchiveName]
+  public static let modelVersionString = "2.1.2"
+  public static let coreMLArchiveName = "genmai-\(modelVersionString)-coreml-int8.zip"
+  public static let coreMLFormat = "genmai-hybrid-2"
+  public static let fileNames = ["config.json", coreMLArchiveName]
+  package static let lexDigest = "8a75d4becd5fa0ff6b09f348cc3b98acc76c1010b9fd7f833df503160dd00e11"
+  package static let treeLengths = [32, 64, 80, 96, 128, 160, 192, 256, 512, 1024]
+  package static let functions = [
+    "reader": ["score12", "score16", "main", "views", "views32", "views64", "score64"],
+    "decoder": treeLengths.map { "tree" + String($0) },
+  ]
 
   public var downloadSize: Int64 { files.reduce(0) { $0 + $1.size } }
 
@@ -139,7 +146,7 @@ public struct GenmaiModelRelease: Equatable, Sendable {
     guard tag.hasPrefix("v2."), tag.hasSuffix("-coreml"),
       compareVersions(appVersion, "2.0.0") != .orderedAscending
     else { return nil }
-    return version(ofTag: String(tag.dropLast("-coreml".count)))
+    return tag == "v\(modelVersionString)-coreml" ? modelVersionString : nil
   }
 
   /// Plain semantic versions are also used by GitHub app updates.
@@ -218,13 +225,14 @@ public struct GenmaiModelRelease: Equatable, Sendable {
 
   public static func isCompatible(config: Data) -> Bool {
     guard let json = try? JSONSerialization.jsonObject(with: config) as? [String: Any],
-      json["model_type"] as? String == "bert", json["architectures"] as? [String] == ["Converter"],
-      json["hidden_act"] as? String == "gelu"
+      json["model_type"] as? String == "gpt2", json["architectures"] as? [String] == ["Converter"],
+      json["genmai_prompt_format"] as? String == "zenzlc-dict1",
+      json["genmai_version"] as? String == modelVersionString,
+      json["genmai_variant"] as? String == "swift100", json["genmai_lexicon"] as? String == "lex.safetensors"
     else { return false }
     let dimensions = [
-      "num_hidden_layers": 12, "num_attention_heads": 12, "hidden_size": 768,
-      "intermediate_size": 2304, "vocab_size": 6930, "max_position_embeddings": 64, "type_vocab_size": 2,
-      "pad_token_id": 0,
+      "n_layer": 12, "n_head": 12, "n_embd": 768, "n_positions": 1024, "vocab_size": 6000, "bos_token_id": 2,
+      "eos_token_id": 3,
     ]
     return dimensions.allSatisfy { json[$0.key] as? Int == $0.value }
   }
@@ -264,7 +272,7 @@ public enum AIModelInstaller {
   }
 
   /// Downloads `release` and installs it into `directory`. Only the model's own files in `directory` are replaced
-  /// (each one atomically); other files are left alone. Honors task cancellation.
+  /// after verification. Preparation failure or cancellation restores the previous model.
   public static func install(
     _ release: GenmaiModelRelease, to directory: URL,
     cacheDirectory: URL = AIModelInstaller.cacheDirectory, progress: @escaping @Sendable (Phase) -> Void = { _ in }
@@ -310,59 +318,101 @@ public enum AIModelInstaller {
     let staging = directory.appending(path: ".install-\(UUID().uuidString)", directoryHint: .isDirectory)
     try fm.createDirectory(at: staging, withIntermediateDirectories: false)
     defer { try? fm.removeItem(at: staging) }
-    let extracted = downloads.appending(path: "coreml", directoryHint: .isDirectory)
-    try? fm.removeItem(at: extracted)
+    let extracted = staging.appending(path: "coreml", directoryHint: .isDirectory)
     try ZipArchive.extract(downloads.appending(path: GenmaiModelRelease.coreMLArchiveName), to: extracted)
     let config = extracted.appending(path: coreMLConfigFileName)
     guard let data = try? Data(contentsOf: config), GenmaiModelRelease.isSupportedCoreML(config: data) else {
       throw AIModelInstallError.badModel("\(GenmaiModelRelease.coreMLArchiveName) is not a model this IME runs")
     }
-    let package = extracted.appending(path: "genmai.mlpackage")
-    let lex = extracted.appending(path: "lex.bin")
     guard let spec = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-      spec["version"] as? String == release.info.version,
-      let count = spec["entries"] as? Int, (1...100_000_000).contains(count),
+      spec["version"] as? String == release.info.version, spec["entries"] == nil,
       (spec["shortlist"] as? [NSNumber])?.count == 16, (spec["combine"] as? [NSNumber])?.count == 24,
-      try lex.resourceValues(forKeys: [.fileSizeKey]).fileSize == count * 12
-    else { throw AIModelInstallError.badModel("v2 ranking tables") }
+      (spec["reliability"] as? [NSNumber])?.count == 50, (spec["sentence"] as? [NSNumber])?.count == 6,
+      try Data(contentsOf: extracted.appending(path: "config.json"))
+        == Data(contentsOf: downloads.appending(path: "config.json"))
+    else { throw AIModelInstallError.badModel("v2.1.2 ranking tables or configuration") }
+    for (name, digest) in [
+      "lex.safetensors": GenmaiModelRelease.lexDigest,
+      "tokenizer.json": "5f47a842d17ec6211bf243fc2f32b6ee12c9cbc00e68f9bbfdfd550b584c1838",
+      "relwords.bin": "f518b10070b5e8664994f34b04c2a8ac451303a941c6aaca1fc8d53c9fdc7a7e",
+      "vocab.bin": "b35d33eaeba6656bebe218266290368f4fa6221fa91204dc0f70234a72a872ae",
+    ] {
+      guard try await checksum(of: extracted.appending(path: name), .sha256(digest)) else {
+        throw AIModelInstallError.checksum(name)
+      }
+    }
     progress(.installing)
-    let compiled = try await MLModel.compileModel(at: package)
-    defer { try? fm.removeItem(at: compiled) }
-    let target = staging.appending(path: "genmai.mlmodelc")
-    try fm.moveItem(at: compiled, to: target)
-    try fm.moveItem(at: config, to: staging.appending(path: coreMLConfigFileName))
-    try fm.moveItem(at: lex, to: staging.appending(path: "lex.bin"))
-    for file in files.dropLast() {
-      try fm.copyItem(at: downloads.appending(path: file.name), to: staging.appending(path: file.name))
+    try CoreMLWeights.restore(in: extracted)
+    for name in AIModelStatus.requiredFiles where !name.hasSuffix(".mlmodelc") {
+      try fm.moveItem(at: extracted.appending(path: name), to: staging.appending(path: name))
+    }
+    for name in ["reader", "decoder"] {
+      try Task.checkCancellation()
+      let compiled = try await MLModel.compileModel(at: extracted.appending(path: name + ".mlpackage"))
+      defer { try? fm.removeItem(at: compiled) }
+      try fm.moveItem(at: compiled, to: staging.appending(path: name + ".mlmodelc"))
     }
     try release.info.save(to: staging)
     progress(.preparing)
-    for name in ["score16", "main", "score64"] {
-      try Task.checkCancellation()
-      let options = MLModelConfiguration()
-      options.functionName = name
-      _ = try await MLModel.load(contentsOf: target, configuration: options)
-    }
-    try Task.checkCancellation()
-    for name in installedFiles {
-      try replace(directory.appending(path: name), with: staging.appending(path: name))
+    try await publish(staging, to: directory) {
+      #if os(macOS)
+        if Bundle.main.bundleIdentifier == "io.github.subdiox.genmai.inputmethod.Japanese.Tool" {
+          // Core ML caches compiled functions per executable. Prepare them in the IME's sandbox.
+          let contents = Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent()
+          let process = Process()
+          process.executableURL = contents.appending(path: "MacOS/GenmaiIME")
+          process.arguments = ["--prepare_model", directory.path]
+          try Task.checkCancellation()
+          try process.run()
+          let status: Int32 = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+              DispatchQueue.global(qos: .utility).async {
+                process.waitUntilExit()
+                continuation.resume(returning: process.terminationStatus)
+              }
+            }
+          } onCancel: {
+            if process.isRunning { process.terminate() }
+          }
+          try Task.checkCancellation()
+          guard status == 0 else { throw AIModelInstallError.badModel("IME preparation failed (\(status))") }
+          return
+        }
+      #endif
+      try prepareFunctions(at: directory)
     }
     for name in legacyFiles(in: directory) { try? fm.removeItem(at: directory.appending(path: name)) }
     try? fm.removeItem(at: downloads)
   }
 
+  package static func prepareFunctions(at directory: URL) throws {
+    for (model, functions) in GenmaiModelRelease.functions {
+      let program = CompiledProgram(directory.appending(path: model + ".mlmodelc"))
+      for name in functions {
+        try Task.checkCancellation()
+        try autoreleasepool {
+          do {
+            _ = try program.load(name)
+          } catch {
+            throw ModelFileError("\(model).\(name): \(error.localizedDescription)")
+          }
+        }
+      }
+    }
+  }
+
   public static let coreMLConfigFileName = "genmai_coreml.json"
 
-  /// Remove the old tokenizer and split packages only after the v2 installation succeeds.
-  private static func legacyFiles(in directory: URL) -> [String] {
+  /// Remove obsolete packages only after the v2 installation succeeds.
+  static func legacyFiles(in directory: URL) -> [String] {
     let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
     return names.filter {
-      $0 == "tokenizer.json" || $0 == "genmai.mlpackage"
+      ["genmai.mlpackage", "genmai.mlmodelc", "lex.bin", "vocab.txt", "relwords.json"].contains($0)
         || $0.wholeMatch(of: /genmai_[0-9]+\.(mlmodelc|mlpackage)/) != nil
     }
   }
 
-  static let installedFiles = AIModelStatus.requiredFiles + ["genmai.mlmodelc", GenmaiModelInfo.fileName]
+  static let installedFiles = AIModelStatus.requiredFiles + [GenmaiModelInfo.fileName]
 
   /// Removes the model from `directory`: only the model's own files; the directory itself only if nothing else
   /// is left in it. Also drops downloads kept from an interrupted installation.
@@ -380,13 +430,40 @@ public enum AIModelInstaller {
     try? fm.removeItem(at: cacheDirectory)
   }
 
-  private static func replace(_ target: URL, with source: URL) throws {
+  // Preserve unrelated files in custom model directories and roll back a failed replacement.
+  static func publish(_ staging: URL, to directory: URL, prepare: () async throws -> Void) async throws {
     let fm = FileManager.default
-    if fm.fileExists(atPath: target.path) {
-      _ = try fm.replaceItemAt(target, withItemAt: source)
-    } else {
-      try fm.moveItem(at: source, to: target)
+    let backup = directory.appending(path: ".backup-" + UUID().uuidString)
+    try fm.createDirectory(at: backup, withIntermediateDirectories: false)
+    var previous = [String]()
+    var installed = [String]()
+    do {
+      // Keep the configuration unavailable until Core ML has warmed the final paths.
+      let ordered = [coreMLConfigFileName] + installedFiles.filter { $0 != coreMLConfigFileName }
+      for name in ordered {
+        let target = directory.appending(path: name)
+        if fm.fileExists(atPath: target.path) {
+          try fm.moveItem(at: target, to: backup.appending(path: name))
+          previous.append(name)
+        }
+      }
+      for name in ordered.dropFirst() {
+        try fm.moveItem(at: staging.appending(path: name), to: directory.appending(path: name))
+        installed.append(name)
+      }
+      try await prepare()
+      try Task.checkCancellation()
+      try fm.moveItem(
+        at: staging.appending(path: coreMLConfigFileName), to: directory.appending(path: coreMLConfigFileName))
+    } catch {
+      for name in installed { try fm.removeItem(at: directory.appending(path: name)) }
+      for name in previous.reversed() {
+        try fm.moveItem(at: backup.appending(path: name), to: directory.appending(path: name))
+      }
+      try? fm.removeItem(at: backup)
+      throw error
     }
+    try? fm.removeItem(at: backup)
   }
 
   private static func isComplete(_ url: URL, _ file: GenmaiModelRelease.File) -> Bool {

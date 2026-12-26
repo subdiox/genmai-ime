@@ -44,53 +44,79 @@ a missing model are skipped. [PORTING_STATUS.md](PORTING_STATUS.md) tracks the M
 The [README benchmarks](README.md#benchmarks) use
 [AJIMEE JWTD_v2/v1](https://github.com/azooKey/AJIMEE-Bench/tree/401666cd56d1a570c2021798b64b6da4396bfd45)
 and [HardBench AFH-400 v3.3](https://github.com/fangquinlan/KanaKanji-HardBench/tree/96882e6c387896dd483a357708d6e779126ad0f1).
-For a new v2 run, supply one dataset per process. Use a JSON array with a hiragana `query`, an `answer` array of accepted
-strings and optional `left_context`. Preserve each benchmark’s accepted variants and context. Omit the
-unscored HardBench example.
+Use one dataset and one mode per process. Supply a JSON array with a hiragana `query`, an `answer`
+array of accepted strings and optional `left_context`. Preserve the original order, context and
+accepted variants. Omit the unscored HardBench example.
 
 ```sh
 swift build -c release --product genmai-cli
 export GENMAI_DATA_FILE="$PWD/Data/genmai_optimized.data"
-export GENMAI_MODEL_DIR="/path/to/prepared/model"
-CLI=.build/release/genmai-cli
-/usr/bin/time -l "$CLI" session-eval --plain-only --out-dir build/plain set.json
-/usr/bin/time -l "$CLI" eval --tag v2 --out-dir build set.json
-"$CLI" session-eval --settle idle --out-dir build/session set.json
+export GENMAI_MODEL_DIR="/path/to/installed/model"
+for mode in plain ai; do
+  for set in afh.json ajimee.json; do
+    .build/release/genmai-cli session-eval "--$mode-only" \
+      --out-dir "build/results/$mode" "$set"
+  done
+done
 ```
 
-- `session-eval --plain-only` uses a temporary profile and skips model loading. It measures the Space key
-  after typing the reading. This CLI option was added after the 1.2.0 app release.
-- `eval` reports full dictionary search and ranking time per query, excluding initial model loading.
-  `session-eval --settle idle` also exercises the IME candidate merging and waits for speculative conversion
-  before pressing Space. For historical measurements, see the instructions at the corresponding app revision.
-- Run each dataset and mode three times sequentially. Take the median per metric. Divide the peak memory
-  footprint in bytes by 1,048,576 for MiB.
+Use exact top-1 matches from the session's `strict` counter. This includes the IME's reading check,
+candidate merging and fallback. The runner creates a temporary profile and sends the kana keys
+back to back followed immediately by Space. The latency includes waiting for unfinished speculation
+up to the normal five-second limit. Startup and typing time are excluded. Use the Space median, P95 and
+peak physical footprint in MiB printed by the CLI for each full run. The measurements exclude the macOS input
+controller, candidate window and external Core ML services.
+
+For automatic suggestions, run `session-eval --ai-only --suggestion-timing --prepare-prefix`.
+This waits for the penultimate kana's inference before timing the final key. The `total` field includes the session
+refresh after inference. Exclude missing suggestions (`—`) from latency statistics and report
+their count separately. To include competition with ongoing inference, replace
+`--prepare-prefix` with `--typing-ms 85`. Neither measurement includes window rendering.
 
 ## Dictionary and model changes
 
-The [Genmai 2.0 model](https://huggingface.co/subdiox/genmai-90M/tree/v2.0.0-coreml) scores up to
-32 dictionary candidates with a character BERT and re-evaluates six finalists. The input window holds
-24 left-context scalars, 18 surface scalars and 19 reading scalars plus three special tokens.
-Long readings are split using dictionary word boundaries and punctuation. Each winning chunk becomes
-left context for the next.
+Genmai 2.0 uses [Genmai 90M v2.1.2](https://huggingface.co/subdiox/genmai-90M/tree/v2.1.2).
+The reader ranks short contextual candidates. The decoder generates dictionary-constrained
+alternatives and rescores whole sentences. The IME supplies live system, user and learned entries.
+Model-backed features run on the device.
 
-To reproduce the Core ML export on macOS, use Python 3.12 and a local copy of the v2 checkpoint.
+Build the Swift exporter on macOS and point it at the complete v2.1.2 checkpoint, including
+`sha256.json`. Choose a new export directory. The local installer exercises the same package
+verification, compilation, preparation and replacement path used by Settings, with locally
+computed download hashes and an isolated cache.
 
 ```sh
-python -m pip install -r Tools/coreml/requirements.txt
-python Tools/coreml/genmai_coreml.py /path/to/checkpoint build/export
-xcrun coremlcompiler compile build/export/genmai.mlpackage build/export
-GENMAI_MODEL_DIR="$PWD/build/export" swift test --filter GenmaiAI
+swift build -c release --product genmai-coreml
+tool=.build/release/genmai-coreml
+"$tool" export /path/to/v2.1.2 build/export
+"$tool" install build/export build/installed
+"$tool" convert build/installed Data/genmai_optimized.data こうえん 舞台
+GENMAI_MODEL_DIR="$PWD/build/installed" GENMAI_COMPACT_CHECKPOINT=/path/to/v2.1.2 \
+  swift test -c release -Xswiftc -enable-testing
 ```
 
-Publish `model-bert-coreml.zip` alongside the checkpoint's `config.json`, `vocab.txt` and
-`relwords.json` under a separate `v2.Y.Z-coreml` tag. Keep the original Python tag intact.
-The archive contains one multifunction package, its ranker configuration and the memory-mapped
-lexical table. The app checks the file hashes and architecture, compiles the package and opens
-all three functions before installing it. Use `Tools/prepare_genmai_model.sh` to install the latest
-compatible model or pass a test directory to keep the user profile untouched.
-For the sandboxed macOS bundle self-test, `GENMAI_MODEL_DIR` must point inside
-`~/Library/Application Support/Genmai/`. The standalone CLI can load a model from any readable directory.
+Publish `config.json` and `genmai-2.1.2-coreml-int8.zip` under the model repository tag
+`v2.1.2-coreml`, with attribution and license notices. Keep the checkpoint tag separate.
+The installer checks file hashes, validates the model configuration and lexical resources,
+and opens the reader and decoder functions before enabling the model. Use
+`Tools/prepare_genmai_model.sh /path/to/test-directory` to test the published download.
+
+The v2.1.2 download contains the original shared compressed parameters once, plus the two Core ML
+graphs. On installation, Swift verifies their hashes, reconstructs the INT8 blobs, compiles the
+packages and discards the archive after success. Do not upload the expanded development packages.
+The download size differs from installed size and runtime memory. On macOS the settings app invokes
+the bundled input method with `--prepare_model` at the final model path so Core ML can populate the
+same executable's cache. A failed preparation restores the previous files.
+
+The weight-free ML Program templates in `Tools/coreml/Graphs` come from the original Genmai
+Core ML exports (CC BY-SA 4.0). Their blob offsets are fixed. The exporter verifies the
+checkpoint before decoding the Swift100 bank and writing the corresponding weight blobs.
+A new architecture needs matching graphs and weight layouts. The optional checkpoint test
+checks the 100 MB archive limit, extracts the ZIP, compares both restored weight files byte for byte with the local export and verifies their reference SHA-256 hashes.
+
+For model-only diagnostics use `genmai-coreml eval MODEL DATA INPUT OUTPUT`.
+HardBench expects `answer_key.jsonl` beside `questions.jsonl`. The standalone command skips
+the session and its post-processing.
 
 ## Releases
 
@@ -113,7 +139,7 @@ published separately on Hugging Face.
   proper nouns from Japan Post's zip code data (place names) and
   [SudachiDict](https://github.com/WorksApplications/SudachiDict) (Works Applications, Apache 2.0; it includes UniDic
   and part of NEologd); its notice is in the bundled credits.
-- The separately distributed [Genmai model](https://huggingface.co/subdiox/genmai-90M/tree/v2.0.0-coreml) is licensed under
+- The separately distributed [Genmai model](https://huggingface.co/subdiox/genmai-90M/tree/v2.1.2) is licensed under
   CC BY-SA 4.0. Its base model is [Japanese character BERT](https://huggingface.co/tohoku-nlp/bert-base-japanese-char-v3)
   by Tohoku University (Apache 2.0). See the model card for training history and attribution.
 - [SwiftProtobuf](https://github.com/apple/swift-protobuf) is licensed under Apache 2.0.

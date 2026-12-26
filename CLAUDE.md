@@ -108,17 +108,15 @@ mozc/src/...` provenance comments.
 
 ## AI conversion (GenmaiAI)
 
-Genmai 2 uses a bidirectional BERT ranker. See [DEVELOPMENT.md](DEVELOPMENT.md#dictionary-and-model-changes)
+Genmai 2 combines a bidirectional reader with a dictionary-constrained decoder. See [DEVELOPMENT.md](DEVELOPMENT.md#dictionary-and-model-changes)
 for the export, installation, evaluation and release procedure. The 1.x app and Python checkpoint tags
 are separate from Core ML tags (`v2.Y.Z-coreml`).
 
 - `AIDictionaryScorer` searches system, suffix, user and learned words, literal forms and spoken numbers.
   It retains 24 partial paths per position and nine incoming paths per left ID, then 32 distinct surfaces.
-- `GenmaiCoreMLModel` packs context, surface and reading into 16, 32 or 64 token slots.
-  `LexicalTable` adds learned co-occurrence and spelling features. The second pass re-scores
-  six candidates using the views selected by the checkpoint. Each function accepts 32 rows.
-- `GenmaiConverter` splits long readings into chunks of at most 19 Unicode scalars and caches
-  previous results. Dictionary reloads and commits invalidate these caches.
+- `CandidateRanker` scores short contextual candidates. `LexicalTable` provides lexical features.
+- `DraftSearch` proposes continuations and `TreeDecoder` verifies branches together in Core ML.
+- `Hybrid` combines reader and decoder results. `GenmaiConverter` serializes access to the model.
 
 ### AI conversion in the IME
 

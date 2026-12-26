@@ -81,37 +81,7 @@ public final class AIDictionaryScorer: Sendable {
         }
       }
       let rest = String(chars[i...])
-      var words = lookupPrefix(rest)
-      for length in 1...(chars.count - i) {
-        let key = String(rest.prefix(length))
-        let collector = Collector(user: false, exact: key)
-        suffixDictionary.lookupPredictive(key, callback: collector)
-        words += collector.words
-      }
-      for word in words {
-        edge(word.keyLength, String(word.value), word.lid, word.rid, word.cost)
-      }
-      let literal = String(chars[i])
-      var forms: Set<String> = [literal, Japanese.hiraganaToKatakana(literal)]
-      let normalized = literal.precomposedStringWithCompatibilityMapping
-      if normalized.unicodeScalars.count == 1 { forms.insert(normalized) }
-      for form in forms {
-        if let c = form.unicodeScalars.first, (33...126).contains(c.value), let wide = Unicode.Scalar(c.value + 0xfee0)
-        {
-          forms.insert(String(wide))
-        }
-        if form == " " { forms.insert("　") }
-      }
-      let noun = posMatcher.getGeneralNounId()
-      for form in forms { edge(1, form, noun, noun, 7000) }
-      let number = posMatcher.getNumberId()
-      SpokenNumbers.enumerate(rest) { length, digits in
-        let cost = 800 + 1650 * length
-        edge(length, digits, number, number, cost)
-        edge(
-          length, String(digits.compactMap { $0.wholeNumberValue.map { Array("０１２３４５６７８９")[$0] } }), number, number,
-          cost)
-      }
+      edges(rest, emit: edge)
     }
     var best: [String: Int] = [:]
     for (path, cost) in table[chars.count] {
@@ -121,6 +91,40 @@ public final class AIDictionaryScorer: Sendable {
     return best.sorted { ($0.value, $0.key) < ($1.value, $1.key) }.prefix(32).map { ($0.key, $0.value) }
   }
 
+  package func transition(_ rid: UInt16, _ lid: UInt16) -> Int { connector.getTransitionCost(rid, lid) }
+  package func edges(_ rest: String, emit edge: (Int, String, UInt16, UInt16, Int) -> Void) {
+    guard !rest.isEmpty else { return }
+    var words = lookupPrefix(rest)
+    for length in 1...rest.count {
+      let key = String(rest.prefix(length))
+      let collector = Collector(user: false, exact: key)
+      suffixDictionary.lookupPredictive(key, callback: collector)
+      words += collector.words
+    }
+    for word in words {
+      edge(word.keyLength, String(word.value), word.lid, word.rid, word.cost)
+    }
+    let literal = String(rest.prefix(1))
+    var forms: Set<String> = [literal, Japanese.hiraganaToKatakana(literal)]
+    let normalized = literal.precomposedStringWithCompatibilityMapping
+    if normalized.unicodeScalars.count == 1 { forms.insert(normalized) }
+    for form in forms {
+      if let c = form.unicodeScalars.first, (33...126).contains(c.value), let wide = Unicode.Scalar(c.value + 0xfee0) {
+        forms.insert(String(wide))
+      }
+      if form == " " { forms.insert("　") }
+    }
+    let noun = posMatcher.getGeneralNounId()
+    for form in forms { edge(1, form, noun, noun, 7000) }
+    let number = posMatcher.getNumberId()
+    SpokenNumbers.enumerate(rest) { length, digits in
+      let cost = 800 + 1650 * length
+      edge(length, digits, number, number, cost)
+      edge(
+        length, String(digits.compactMap { $0.wholeNumberValue.map { Array("０１２３４５６７８９")[$0] } }), number, number,
+        cost)
+    }
+  }
   public typealias DictionaryPath = (
     text: String, boundaries: [Int], properNouns: [(surface: String, key: String, start: Int, user: Bool)]
   )
@@ -365,6 +369,9 @@ public final class AIDictionaryScorer: Sendable {
   static func kanaSkeleton(_ text: String) -> String {
     String(text.filter { !AIReadingChecker.isKanji($0) })
   }
+
+  /// The lexicon used for speculative sentence prefixes can change between keystrokes.
+  package var generation: Int { learnedWords?.generation ?? 0 }
 
   /// Drops the cached costs (the user dictionary changed).
   public func clearCache() {

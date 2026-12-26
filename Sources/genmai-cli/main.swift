@@ -44,7 +44,7 @@ args.removeFirst()
   do {
     let scorer = try AIDictionaryScorer(
       dataManager: OssDataManager.create(path: option("--data") ?? OssDataManager.defaultDataPath))
-    let c = try GenmaiConverter(directory: dir, dictionary: GenmaiDictionary(scorer))
+    let c = try GenmaiConverter(directory: dir, dictionary: scorer)
     print(
       String(format: "model %@: load %.2f s, footprint %.1f MB", dir.path, c.loadSeconds, physicalFootprintMB().current)
     )

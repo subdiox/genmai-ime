@@ -6,12 +6,6 @@ import GenmaiAI
 import GenmaiClient
 import Synchronization
 
-extension GenmaiDictionary {
-  public init(_ scorer: AIDictionaryScorer) {
-    self.init(candidates: scorer.candidates, boundaries: scorer.boundaries)
-  }
-}
-
 public final class GenmaiAugmenter: ConversionAugmenter {
   /// Number of recent speculative results kept (backspace, retyping).
   static let maxCachedResults = 8
@@ -293,7 +287,7 @@ public final class GenmaiAugmenter: ConversionAugmenter {
     func load(directory: URL) throws {
       converter = nil
       try Task.checkCancellation()
-      converter = try GenmaiConverter(directory: directory, dictionary: advice.map(GenmaiDictionary.init))
+      converter = try GenmaiConverter(directory: directory, dictionary: advice)
     }
 
     func unload() { converter = nil }
@@ -311,7 +305,7 @@ public final class GenmaiAugmenter: ConversionAugmenter {
     }
 
     func invalidateDictionaryResults() async {
-      await converter?.setDictionary(advice.map(GenmaiDictionary.init))
+      await converter?.setDictionary(advice)
     }
   }
 }

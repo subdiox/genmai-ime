@@ -28,7 +28,8 @@ Select Genmai and open its settings from the input menu to change key bindings, 
 
 AI conversion is off by default. To try it on Mac, open **Genmai Settings → AI**.
 
-1. Click **Download** to get the [Core ML model](https://huggingface.co/subdiox/genmai-90M/tree/v2.0.0-coreml) from Hugging Face.
+1. Click **Download** to get the Core ML edition of [Genmai 90M v2.1.2](https://huggingface.co/subdiox/genmai-90M/tree/v2.1.2-coreml) from Hugging Face.
+   The download is 98.49 MB. Setup expands the model to about 183 MB and can take over a minute.
    If you already have a model and **Update** appears, click it to get the latest compatible version.
 2. Wait for setup to finish. **Use AI conversion** turns on automatically after the first download.
    Updating an installed model preserves your choice.
@@ -38,35 +39,27 @@ conversion is ready. Pressing Space uses that same result and waits if it is sti
 computed. Dictionary conversion remains available when the model is unavailable, fails,
 or stalls for five seconds.
 
-The v2 model requires Genmai 2.0 or later. After upgrading from 1.x, download the new model in
-the AI pane. Genmai 1.x continues to offer the compatible 1.x model. Both versions work offline
-after setup.
+The new model requires Genmai 2.0 or later. If you used AI conversion in 1.x, Genmai prompts
+you to download the new model on first launch after the upgrade. Choose **Not Now** to keep
+using dictionary conversion and download the model later in **Settings → AI**.
 
 ## Benchmarks
 
-In local Genmai 2.0.0 session tests, AI conversion matched **333/400 (83.25%)** accepted answers on
-HardBench and **145/200 (72.5%)** on AJIMEE. Dictionary conversion alone matched 118/400 and 114/200.
-The new model improves on HardBench and loses accuracy on AJIMEE. Its 19-character reading limit
-requires longer inputs to be split. Both benchmarks were used during development.
-
-### Genmai 1.2.0 reference measurements
-
-These historical measurements used an Apple M4 Pro. Top-1 accuracy is the share of readings where the first candidate
-matched an accepted answer.
+Genmai 2.0.0 with Genmai 90M v2.1.2 INT8 on an Apple M4 Pro running macOS 27.3.
+Top-1 accuracy counts exact matches between the first candidate and any accepted answer.
 
 | Benchmark | AI | Top-1 accuracy | Median | P95 | Peak memory |
 |:---|:---:|---:|---:|---:|---:|
-| [AJIMEE](https://github.com/azooKey/AJIMEE-Bench) · JWTD_v2/v1 | Off | 57.0% (114/200) | 7.64 ms | 35.86 ms | 16.6 MiB |
-| AJIMEE | On | **96.0%** (192/200) | 17.71 ms | 92.35 ms | 83.6 MiB |
-| [HardBench](https://github.com/fangquinlan/KanaKanji-HardBench) · AFH-400 v3.3 | Off | 29.5% (118/400) | 1.18 ms | 2.83 ms | 12.9 MiB |
-| HardBench | On | **76.25%** (305/400) | 13.15 ms | 25.20 ms | 37.2 MiB |
+| [AJIMEE](https://github.com/azooKey/AJIMEE-Bench) · JWTD_v2/v1 | Off | 57.0% (114/200) | 7.71 ms | 36.44 ms | 17.2 MiB |
+| AJIMEE | On | **94.5%** (189/200) | 30.61 ms | 127.13 ms | 111.7 MiB |
+| [HardBench](https://github.com/fangquinlan/KanaKanji-HardBench) · AFH-400 v3.3 | Off | 29.5% (118/400) | 1.18 ms | 2.77 ms | 12.8 MiB |
+| HardBench | On | **83.5%** (334/400) | 30.45 ms | 62.46 ms | 138.5 MiB |
 
-**Timing differs by mode.** AI off measures the time from pressing Space to receiving candidates.
-AI on measures a full conversion after warm-up, much of which can run while you type.
-The two timings are not directly comparable.
-
-Values are medians of three runs. Peak memory covers the CLI process and excludes external services
-such as Core ML. See [measurement details](DEVELOPMENT.md#conversion-benchmarks).
+The CLI uses the IME session engine and presses Space immediately after entering each reading.
+Times measure the wait from Space to candidates, excluding model setup and UI rendering.
+Each row covers one full run. Peak memory covers the CLI process and excludes external
+services such as Core ML. No AI requests timed out in these runs. Both datasets were used during development.
+See [measurement details](DEVELOPMENT.md#conversion-benchmarks).
 
 ## Privacy and learning
 
@@ -93,5 +86,5 @@ parts of the interface are based on [Mozc](https://github.com/google/mozc). Genm
 The [dictionary](https://huggingface.co/datasets/subdiox/genmai-dictionary) includes data from IPAdic,
 the [Japanese usage dictionary](https://github.com/hiroyuki-komatsu/japanese-usage-dictionary), Japan Post
 and [SudachiDict](https://github.com/WorksApplications/SudachiDict). See the [third-party notices](DEVELOPMENT.md#third-party-notices)
-and bundled credits for details. The [AI model](https://huggingface.co/subdiox/genmai-90M/tree/v2.0.0-coreml) is distributed
+and bundled credits for details. The [AI model](https://huggingface.co/subdiox/genmai-90M/tree/v2.1.2) is distributed
 separately under CC BY-SA 4.0.
