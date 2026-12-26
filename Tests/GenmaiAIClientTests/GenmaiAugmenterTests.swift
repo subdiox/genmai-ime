@@ -25,19 +25,28 @@ enum ModelPaths {
   static var ossDataAvailable: Bool { FileManager.default.fileExists(atPath: OssDataManager.defaultDataPath) }
 }
 
-/// One loaded augmenter shared by the tests (the model is 0.6-1.2 GB).
+/// One loaded augmenter shared by the tests.
 enum SharedAugmenter {
   static let settings = AIConversionSettings(
     enabled: true, modelDirectory: ModelPaths.modelDirectory?.path)
   static let augmenter: GenmaiAugmenter = {
     let a = GenmaiAugmenter()
+    a.setDictionary(Task { try? AIDictionaryScorer(dataManager: OssDataManager.create()) })
     a.configure(settings)
     return a
   }()
 }
 
-@Suite(.serialized, .enabled(if: ModelPaths.modelAvailable, "the genmai model is missing"))
+@Suite(
+  .serialized, .enabled(if: ModelPaths.modelAvailable && ModelPaths.ossDataAvailable, "the genmai model is missing"))
 struct GenmaiAugmenterTests {
+  @Test func contextChangesTheWinner() async throws {
+    let a = SharedAugmenter.augmenter
+    await a.waitUntilLoaded()
+    #expect(try await a.convert(reading: "こうえん", context: "近くの", maxResults: 1) == ["公園"])
+    #expect(try await a.convert(reading: "コウエン", context: "大学での", maxResults: 1) == ["講演"])
+  }
+
   @Test func loadsAndConverts() async throws {
     let a = SharedAugmenter.augmenter
     await a.waitUntilLoaded()
@@ -53,7 +62,7 @@ struct GenmaiAugmenterTests {
     await a.waitUntilLoaded()
     let reading = "あざみひら"
     a.prepare(reading: reading, context: "")
-    await a.waitForPreparation(speculation: true)
+    await a.waitForPreparation()
     #expect(a.readyResult(reading: reading, context: "", maxResults: 1) != nil)
     a.invalidateDictionaryResults()
     #expect(a.readyResult(reading: reading, context: "", maxResults: 1) == nil)
@@ -64,16 +73,17 @@ struct GenmaiAugmenterTests {
     await a.waitUntilLoaded()
     let reading = "だんせいせいねんしにおけるだんせいゆういのせいいしき、そしてじょせいのしてんからみたひょうげん"
     let context = "青年誌で描くことが多いが、"
-    let converter = try await GenmaiConverter(directory: try #require(ModelPaths.modelDirectory))
-    let options = GenmaiOptions(beams: await converter.beamWidth)
-    let candidates = try await converter.convert(reading, context: context, options: options)
-    let direct = try await converter.rerank(candidates, context: context).map(\.text)
+    let scorer = try AIDictionaryScorer(dataManager: OssDataManager.create())
+    let converter = try GenmaiConverter(
+      directory: try #require(ModelPaths.modelDirectory), dictionary: GenmaiDictionary(scorer))
+    let candidates = try await converter.convert(reading, context: context)
+    let direct = candidates.map(\.text)
     // Typing: every prefix is prepared; the last one is converted speculatively after the pause.
     for n in stride(from: 4, through: reading.count, by: 4) {
       a.prepare(reading: String(reading.prefix(n)), context: context)
     }
     a.prepare(reading: reading, context: context)
-    await a.waitForPreparation(speculation: true)
+    await a.waitForPreparation()
     let start = ContinuousClock.now
     let texts = try await a.convert(reading: reading, context: context, maxResults: 5)
     #expect(ContinuousClock.now - start < .milliseconds(50))  // cached
@@ -105,19 +115,20 @@ struct GenmaiAugmenterTests {
     await a.waitUntilLoaded()
     let reading = "あしたのかいぎはごごさんじからにへんこうになりました"
     let context = "連絡です。"
-    let converter = try await GenmaiConverter(directory: try #require(ModelPaths.modelDirectory))
+    let scorer = try AIDictionaryScorer(dataManager: OssDataManager.create())
+    let converter = try GenmaiConverter(
+      directory: try #require(ModelPaths.modelDirectory), dictionary: GenmaiDictionary(scorer))
     let t0 = ContinuousClock.now
-    let options = GenmaiOptions(beams: await converter.beamWidth)
-    let candidates = try await converter.convert(reading, context: context, options: options)
-    let direct = try await converter.rerank(candidates, context: context).map(\.text)
+    let candidates = try await converter.convert(reading, context: context)
+    let direct = candidates.map(\.text)
     let single = ContinuousClock.now - t0
-    let busy0 = GenmaiConverter.busyStats.seconds
+    let busy0 = GenmaiConverter.busySeconds
     let u = Array(reading.unicodeScalars)
     for n in 1...u.count {
       a.prepare(reading: String(String.UnicodeScalarView(u[..<n])), context: context)
     }
-    await a.waitForPreparation(speculation: true)
-    let busy = GenmaiConverter.busyStats.seconds - busy0
+    await a.waitForPreparation()
+    let busy = GenmaiConverter.busySeconds - busy0
     let texts = try await a.convert(reading: reading, context: context, maxResults: 5)
     #expect(a.lastConvertSource == .ready)
     #expect(texts == Array(direct.prefix(5)))
@@ -258,7 +269,7 @@ extension GenmaiAugmenterTests {
               refresh.cursorPosition = output.preedit.cursor
               result = client.sendCommand(refresh)
             }
-            await hook.genmai?.waitForPreparation(speculation: true)
+            await hook.genmai?.waitForPreparation()
           }
           #expect(sendSpecial(client, .space)?.preedit.segment.map(\.value).joined() == "よろしくお願いします")
         }
@@ -302,7 +313,7 @@ extension GenmaiAugmenterTests {
           _ = plain.sendKey(on)
           sendRomaji(plain, "kisyanokisyagakisyadekisyasita")
           #expect(sendSpecial(plain, .space)?.preedit.segment.map(\.value).joined() == "記者の記者が記者で帰社した")
-          await SharedAugmenter.augmenter.waitForPreparation(speculation: true)
+          await SharedAugmenter.augmenter.waitForPreparation()
         }
       }
     }

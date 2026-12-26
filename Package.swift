@@ -30,7 +30,7 @@ let package = Package(
     .executable(name: "GenmaiIME", targets: ["GenmaiIME"]),
     .executable(name: "GenmaiApp", targets: ["GenmaiApp"]),
     .executable(name: "GenmaiUninstaller", targets: ["GenmaiUninstaller"]),
-    // genmai: LLM-based kana-kanji conversion (GPT-2 char-level model on Core ML).
+    // genmai: dictionary candidate ranking (BERT on Core ML).
     .library(name: "GenmaiAI", targets: ["GenmaiAI"]),
     .executable(name: "genmai-cli", targets: ["genmai-cli"]),
     // The genmai model as the IME's AI conversion augmenter (GenmaiClient's AIConversionHook).
@@ -112,7 +112,7 @@ let package = Package(
       dependencies: ["GenmaiBase"],
       swiftSettings: swiftSettings
     ),
-    // genmai AI converter (GPT-2 on Core ML). Independent of the conversion engine.
+    // genmai AI converter (BERT on Core ML). Independent of the conversion engine.
     .target(name: "GenmaiAI", swiftSettings: swiftSettings),
     // AI conversion in the IME: GenmaiAugmenter (ConversionAugmenter of GenmaiClient's AIConversionHook).
     .target(name: "GenmaiAIClient", dependencies: ["GenmaiAI", "GenmaiClient"], swiftSettings: swiftSettings),

@@ -18,35 +18,22 @@ public struct AIConversionSettings: Codable, Equatable, Sendable {
   /// Drops AI candidates that cannot be read as the input (`AIReadingChecker`). On by default; off only for
   /// evaluation.
   public var readingCheck: Bool
-  /// Weight of Mozc's dictionary when choosing among AI candidates that differ only in kanji
-  /// (`AIDictionaryScorer.rerank`; 0 = the model's order). No UI.
-  public var dictionaryWeight: Double
-  /// Weight of Mozc's dictionary when the AI's choice meets the dictionary's proposals (`AIDictionaryScorer.propose`,
-  /// second round of `rerank`). No UI.
-  public var dictionaryProposalWeight: Double
   /// Appends one line per AI conversion event to `<profile>/ai_debug.log` (`AIConversionDebugLog`). Off by
   /// default: the log contains the typed text and its left context.
   public var debugLog: Bool
 
   public static let defaultCandidateCount = 5
   public static let candidateCountRange = 1...10
-  public static let defaultDictionaryWeight = 0.2
-  public static let dictionaryWeightRange = 0.0...2.0
-  public static let defaultDictionaryProposalWeight = 1.0
-
   public init(
     enabled: Bool = false,
     candidateCount: Int = AIConversionSettings.defaultCandidateCount, modelDirectory: String? = nil,
     readingCheck: Bool = true,
-    dictionaryWeight: Double = AIConversionSettings.defaultDictionaryWeight,
-    dictionaryProposalWeight: Double = AIConversionSettings.defaultDictionaryProposalWeight, debugLog: Bool = false
+    debugLog: Bool = false
   ) {
     self.enabled = enabled
     self.candidateCount = candidateCount
     self.modelDirectory = modelDirectory
     self.readingCheck = readingCheck
-    self.dictionaryWeight = dictionaryWeight
-    self.dictionaryProposalWeight = dictionaryProposalWeight
     self.debugLog = debugLog
   }
 
@@ -55,8 +42,6 @@ public struct AIConversionSettings: Codable, Equatable, Sendable {
     case candidateCount = "candidates"
     case modelDirectory = "model_directory"
     case readingCheck = "reading_check"
-    case dictionaryWeight = "dictionary_weight"
-    case dictionaryProposalWeight = "dictionary_proposal_weight"
     case debugLog = "debug_log"
   }
 
@@ -75,9 +60,6 @@ public struct AIConversionSettings: Codable, Equatable, Sendable {
       modelDirectory = nil
     }
     readingCheck = try c.decodeIfPresent(Bool.self, forKey: .readingCheck) ?? readingCheck
-    dictionaryWeight = try c.decodeIfPresent(Double.self, forKey: .dictionaryWeight) ?? dictionaryWeight
-    dictionaryProposalWeight =
-      try c.decodeIfPresent(Double.self, forKey: .dictionaryProposalWeight) ?? dictionaryProposalWeight
     debugLog = try c.decodeIfPresent(Bool.self, forKey: .debugLog) ?? debugLog
   }
 
@@ -86,10 +68,6 @@ public struct AIConversionSettings: Codable, Equatable, Sendable {
     var s = self
     s.candidateCount = min(
       max(s.candidateCount, Self.candidateCountRange.lowerBound), Self.candidateCountRange.upperBound)
-    s.dictionaryWeight = min(
-      max(s.dictionaryWeight, Self.dictionaryWeightRange.lowerBound), Self.dictionaryWeightRange.upperBound)
-    s.dictionaryProposalWeight = min(
-      max(s.dictionaryProposalWeight, Self.dictionaryWeightRange.lowerBound), Self.dictionaryWeightRange.upperBound)
     return s
   }
 
@@ -150,18 +128,20 @@ public struct AIConversionSettings: Codable, Equatable, Sendable {
 /// Whether the model files are present (checked without loading the model, so GenmaiApp does not need GenmaiAI), and
 /// which release they are.
 public enum AIModelStatus: Equatable, Sendable {
-  /// `info`: nil when the model was not installed from a release (`genmai-cli prepare`, older versions).
+  /// `info`: nil when the model was not installed from a release (local export).
   case found(URL, info: GenmaiModelInfo?)
   case missing(URL, missingFiles: [String])
 
-  /// The files every model needs; besides them its Core ML model (`genmai*.mlmodelc` / `.mlpackage`).
-  public static let requiredFiles = ["config.json", "tokenizer.json", AIModelInstaller.coreMLConfigFileName]
+  /// The files every model needs; besides them its Core ML model (`genmai.mlmodelc`).
+  public static let requiredFiles = [
+    "config.json", "vocab.txt", "relwords.json", "lex.bin", AIModelInstaller.coreMLConfigFileName,
+  ]
 
   public static func check(_ directory: URL) -> AIModelStatus {
     var missing = requiredFiles.filter {
       !FileManager.default.fileExists(atPath: directory.appending(path: $0).path)
     }
-    if AIModelInstaller.coreMLModelFiles(in: directory).isEmpty {
+    if !FileManager.default.fileExists(atPath: directory.appending(path: "genmai.mlmodelc").path) {
       missing.append("genmai.mlmodelc")
     }
     return missing.isEmpty
@@ -190,7 +170,7 @@ public enum AIModelStatus: Equatable, Sendable {
   /// Identifies the installed model (size and modification date of the Core ML model's files): changes when the
   /// model is replaced, so that the IME reloads it.
   public static func identity(_ directory: URL) -> String? {
-    let names = [AIModelInstaller.coreMLConfigFileName] + AIModelInstaller.coreMLModelFiles(in: directory)
+    let names = requiredFiles + ["genmai.mlmodelc"]
     let parts = names.compactMap { name -> String? in
       guard
         let attributes = try? FileManager.default.attributesOfItem(atPath: directory.appending(path: name).path),

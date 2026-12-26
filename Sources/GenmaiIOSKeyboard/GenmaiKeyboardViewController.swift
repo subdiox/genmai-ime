@@ -21,7 +21,7 @@
       super.viewDidLoad()
       SharedContainer.useSharedProfile()
       // AI conversion (off by default; the Genmai app downloads the model into the shared profile and turns it on),
-      // the same hook and Core ML decoder as on macOS
+      // the same hook and Core ML ranker as on macOS
       let aiHook = AIConversionHook.makeGenmai(settings: AIConversionSettings.load())
       let controller = KeyboardController(
         engine: IosEngine(dataFilePath: OssDataManager.defaultDataPath, aiHook: aiHook))

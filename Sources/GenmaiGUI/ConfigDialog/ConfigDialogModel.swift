@@ -410,8 +410,7 @@ public final class ConfigDialogModel {
 
   /// Re-checks the model directories (the "Check again" button).
   public func refreshAIModelStatus() {
-    // Files appear on disk before Core ML finishes preparing them. Keep
-    // the pre-install status if the settings pane is reopened in the meantime.
+    // Keep the pre-install status until the installer has replaced every file.
     guard !aiModelInstall.isRunning else { return }
     for size in AIModelSize.allCases {
       let directory = aiValues.modelDirectory(for: size)

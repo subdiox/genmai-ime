@@ -1,18 +1,16 @@
 // genmai-cli session-eval: AI conversion through the real IME session layer.
 //
-//   genmai-cli session-eval [--plain-only] [--mitsume-worker PATH --model DIR --settle idle [--mitsume-dictionary]] [--timeout-ms N] [--candidates N] [--settle none|chunks|idle] [--limit N] [--errors]
+//   genmai-cli session-eval [--plain-only] [--mitsume-worker PATH --model DIR --settle idle [--mitsume-dictionary]] [--timeout-ms N] [--candidates N] [--settle none|idle] [--limit N] [--errors]
 //                           [--typing-ms N[,N...]] [--space-delay-ms N] [--out-dir DIR] [--profile-copy DIR]
-//                           [--trace] [--debug-log] [--no-reading-check] [--dictionary-weight W]
+//                           [--trace] [--debug-log] [--no-reading-check]
 //                           <anco-format set.json>...
 //
 // Every item is typed into a `SessionHandlerBackend` (Mozc Engine + SessionHandler) as direct kana input
 // (one SEND_KEY per character with key_string, hiragana mode), the left context is given as the IMK surrounding
-// text would be (Context.preceding_text = last 20 characters on the first key, the AI hook gets up to 500),
+// text would be (the BERT input uses the final 24 scalars of the available left context),
 // then SPACE converts and the preedit (all segments) is the result; ESC ESC cancels, so nothing is learned.
 // Two runs per set: plain Mozc (no hook) and Mozc + AIConversionHook(GenmaiAugmenter). Before SPACE the run
-// waits for the background work of the last keystroke: --settle chunks (default) = the pre-conversion of the
-// finished chunks (a user typing at normal speed gives it the time), idle = also the speculative conversion of
-// the whole composition (a user who pauses before converting), none = SPACE right after the last key.
+// waits for the complete speculative result with --settle idle, or sends SPACE immediately by default.
 // --typing-ms 120,200 instead simulates real typing: one kana every N ms of wall-clock time (one AI run per
 // interval; the background work runs while the next key is awaited), SPACE --space-delay-ms (default 0) after the
 // last kana; it also reports where the AI result came from at SPACE (ready / awaited in flight / converted then)
@@ -62,7 +60,7 @@ final class SessionEvalRunner {
   let backend: SessionHandlerBackend
   let hook: AIConversionHook?
   enum Settle: String {
-    case none, chunks, idle
+    case none, idle
   }
   let settle: Settle
   /// Real-time typing: one kana every `typingInterval` (wall clock, background work runs meanwhile), SPACE
@@ -109,7 +107,7 @@ final class SessionEvalRunner {
     var first = true
     let clock = ContinuousClock()
     let typingStart = clock.now
-    let busy0 = GenmaiConverter.busyStats.seconds
+    let busy0 = GenmaiConverter.busySeconds
     var keys = 0
     for c in item.query {
       if let typingInterval, keys > 0 {
@@ -139,12 +137,12 @@ final class SessionEvalRunner {
       try? await clock.sleep(until: typingStart + typingInterval * (keys - 1) + spaceDelay)
     } else if let mitsume = hook?.augmenter as? MitsumeAugmenter {
       do { try await mitsume.settle() } catch { fail("Mitsume conversion failed: \(error)") }
-    } else if settle != .none, let genmai = hook?.genmai, hook?.isEnabled == true {
-      await genmai.waitForPreparation(speculation: settle == .idle)
+    } else if settle == .idle, let genmai = hook?.genmai, hook?.isEnabled == true {
+      await genmai.waitForPreparation()
     }
     var space = KeyEvent()
     space.specialKey = .space
-    let busy1 = GenmaiConverter.busyStats.seconds
+    let busy1 = GenmaiConverter.busySeconds
     let start = clock.now
     // like the input controller: an AI result still in flight is awaited (bounded) before SPACE is evaluated
     var waited = false
@@ -160,7 +158,7 @@ final class SessionEvalRunner {
       }
       printConversion(client, converted)
     }
-    let busy2 = GenmaiConverter.busyStats.seconds
+    let busy2 = GenmaiConverter.busySeconds
     let top = converted?.preedit.segment.map(\.value).joined() ?? ""
     var escape = KeyEvent()
     escape.specialKey = .escape
@@ -211,7 +209,7 @@ final class SessionEvalRunner {
   /// Lets the background work of the previous item finish (typing mode), so that items do not interfere.
   func drain() async {
     if let genmai = hook?.genmai, hook?.isEnabled == true {
-      await genmai.waitForPreparation(speculation: true)
+      await genmai.waitForPreparation()
     }
   }
 }
@@ -240,8 +238,8 @@ func runSessionEval(_ arguments: [String]) async {
   if plainOnly && worker != nil { fail("--plain-only cannot evaluate Mitsume") }
   let outDir = option("--out-dir")
   let model = option("--model")
-  guard let settle = SessionEvalRunner.Settle(rawValue: option("--settle") ?? "chunks") else {
-    fail("--settle must be none, chunks or idle")
+  guard let settle = SessionEvalRunner.Settle(rawValue: option("--settle") ?? "none") else {
+    fail("--settle must be none or idle")
   }
   let showErrors = flag("--errors")
   let typingIntervals = (option("--typing-ms") ?? "").split(separator: ",").compactMap { Int($0) }
@@ -250,13 +248,9 @@ func runSessionEval(_ arguments: [String]) async {
   let trace = flag("--trace")
   let debugLog = flag("--debug-log")
   let readingCheck = !flag("--no-reading-check")
-  let dictionaryWeight =
-    option("--dictionary-weight").flatMap(Double.init) ?? AIConversionSettings.defaultDictionaryWeight
-  let proposalWeight =
-    option("--proposal-weight").flatMap(Double.init) ?? AIConversionSettings.defaultDictionaryProposalWeight
   if args.isEmpty {
     fail(
-      "usage: genmai-cli session-eval [--plain-only] [--mitsume-worker PATH --model DIR --settle idle [--mitsume-dictionary]] [--timeout-ms N] [--settle none|chunks|idle] [--typing-ms N[,N]] [--space-delay-ms N] [--errors] [--out-dir D] <set.json>..."
+      "usage: genmai-cli session-eval [--plain-only] [--mitsume-worker PATH --model DIR --settle idle [--mitsume-dictionary]] [--timeout-ms N] [--settle none|idle] [--typing-ms N[,N]] [--space-delay-ms N] [--errors] [--out-dir D] <set.json>..."
     )
   }
 
@@ -296,7 +290,6 @@ func runSessionEval(_ arguments: [String]) async {
     var settings = AIConversionSettings(
       enabled: true, candidateCount: candidates,
       readingCheck: readingCheck,
-      dictionaryWeight: dictionaryWeight, dictionaryProposalWeight: proposalWeight,
       debugLog: debugLog)
     if let model {
       settings.modelDirectory = model
@@ -339,7 +332,7 @@ func runSessionEval(_ arguments: [String]) async {
     await hook.waitForReadingCheck()
     if worker == nil {
       print(
-        "reading check \(readingCheck ? "on" : "off"), dictionary weight \(dictionaryWeight), proposals \(proposalWeight)"
+        "reading check \(readingCheck ? "on" : "off")"
       )
     }
     aiRun = (ai, hook)

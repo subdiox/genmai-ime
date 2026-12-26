@@ -5,8 +5,8 @@ using a Swift port of [Mozc](https://github.com/google/mozc). The included dicti
 works offline, with no model download or account required.
 
 Optional **AI conversion** uses the text before the cursor and entries in your dictionary to suggest
-a conversion for the whole sentence. For example, the surrounding text can help Genmai choose between
-記者 and 汽車 for きしゃ. You can still select another candidate or register your own words.
+a conversion for the whole sentence. For example, こうえん can become 公園 after 近くの or 講演
+after 大学での. You can still select another candidate or register your own words.
 
 ## Install on macOS
 
@@ -28,7 +28,7 @@ Select Genmai and open its settings from the input menu to change key bindings, 
 
 AI conversion is off by default. To try it on Mac, open **Genmai Settings → AI**.
 
-1. Click **Download** to get the [Core ML model](https://huggingface.co/subdiox/genmai-90M) from Hugging Face.
+1. Click **Download** to get the [Core ML model](https://huggingface.co/subdiox/genmai-90M/tree/v2.0.0-coreml) from Hugging Face.
    If you already have a model and **Update** appears, click it to get the latest compatible version.
 2. Wait for setup to finish. **Use AI conversion** turns on automatically after the first download.
    Updating an installed model preserves your choice.
@@ -38,13 +38,21 @@ conversion is ready. Pressing Space uses that same result and waits if it is sti
 computed. Dictionary conversion remains available when the model is unavailable, fails,
 or stalls for five seconds.
 
-The app and model update separately. If you upgraded from Genmai 1.1, update the model in the AI pane
-to use the faster decoder introduced in [1.2](https://github.com/subdiox/genmai-ime/releases/tag/v1.2.0).
+The v2 model requires Genmai 2.0 or later. After upgrading from 1.x, download the new model in
+the AI pane. Genmai 1.x continues to offer the compatible 1.x model. Both versions work offline
+after setup.
 
 ## Benchmarks
 
-Genmai 1.2.0 on an Apple M4 Pro. Top-1 accuracy is the share of readings where the first candidate
-matched an accepted answer. Both datasets were used during development.
+In local Genmai 2.0.0 session tests, AI conversion matched **333/400 (83.25%)** accepted answers on
+HardBench and **145/200 (72.5%)** on AJIMEE. Dictionary conversion alone matched 118/400 and 114/200.
+The new model improves on HardBench and loses accuracy on AJIMEE. Its 19-character reading limit
+requires longer inputs to be split. Both benchmarks were used during development.
+
+### Genmai 1.2.0 reference measurements
+
+These historical measurements used an Apple M4 Pro. Top-1 accuracy is the share of readings where the first candidate
+matched an accepted answer.
 
 | Benchmark | AI | Top-1 accuracy | Median | P95 | Peak memory |
 |:---|:---:|---:|---:|---:|---:|
@@ -85,5 +93,5 @@ parts of the interface are based on [Mozc](https://github.com/google/mozc). Genm
 The [dictionary](https://huggingface.co/datasets/subdiox/genmai-dictionary) includes data from IPAdic,
 the [Japanese usage dictionary](https://github.com/hiroyuki-komatsu/japanese-usage-dictionary), Japan Post
 and [SudachiDict](https://github.com/WorksApplications/SudachiDict). See the [third-party notices](DEVELOPMENT.md#third-party-notices)
-and bundled credits for details. The [AI model](https://huggingface.co/subdiox/genmai-90M) is distributed
+and bundled credits for details. The [AI model](https://huggingface.co/subdiox/genmai-90M/tree/v2.0.0-coreml) is distributed
 separately under CC BY-SA 4.0.

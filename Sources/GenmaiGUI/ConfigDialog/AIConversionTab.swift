@@ -25,7 +25,7 @@ public enum AIStrings {
     .settingUp:
       "Only dictionary conversion is available during setup. AI conversion will turn on automatically when setup finishes.",
     .explanation:
-      "Converts with a local language model (genmai) in addition to the dictionary-based conversion and puts its result first when it differs. Your input is never sent over the network. Turned off, only the dictionary-based conversion is used.",
+      "Genmai uses the preceding text to rank dictionary candidates on this device. Your input is never sent over the network.",
     .sectionSettings: "Settings",
     .candidates: "Number of AI candidates",
     .sectionModel: "Model",
@@ -39,7 +39,7 @@ public enum AIStrings {
     .downloading: "Downloading…",
     .verifying: "Verifying the download…",
     .installing: "Installing…",
-    .preparing: "Preparing the model for the Neural Engine… This can take 60 seconds or longer.",
+    .preparing: "Preparing the Core ML model… This can take 60 seconds or longer.",
     .cancel: "Cancel",
     .installFailed: "Could not install the model: %@",
     .checkingLatest: "Checking for the latest model…",
@@ -61,7 +61,7 @@ public enum AIStrings {
     .downloadToEnable: "「ダウンロード」で AI 変換を有効にできます。初回の準備には 60 秒以上かかることがあります。",
     .settingUp: "準備中は辞書変換のみ使えます。準備がすべて完了すると、AI 変換が自動でオンになります。",
     .explanation:
-      "辞書を用いた変換に加えてローカルの言語モデル (genmai) で変換し、結果が異なる場合はそれを第一候補にします。入力内容がネットワークに送信されることはありません。オフにすると辞書を用いた変換だけを使います。",
+      "直前の文章に合わせて、端末内の AI が辞書の変換候補を並べ替えます。入力内容がネットワークに送信されることはありません。",
     .sectionSettings: "設定",
     .candidates: "AI 候補の数",
     .sectionModel: "モデル",
@@ -75,7 +75,7 @@ public enum AIStrings {
     .downloading: "ダウンロード中…",
     .verifying: "ダウンロードを検証中…",
     .installing: "インストール中…",
-    .preparing: "Neural Engine 用にモデルを準備中… 60 秒以上かかることがあります。",
+    .preparing: "Core ML モデルを準備中… 60 秒以上かかることがあります。",
     .cancel: "キャンセル",
     .installFailed: "モデルをインストールできませんでした: %@",
     .checkingLatest: "最新のモデルを確認中…",

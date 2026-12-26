@@ -17,11 +17,12 @@ import Testing
   }
 
   nonisolated static let release = GenmaiModelRelease(
-    info: GenmaiModelInfo(version: "0.1.0", repository: "subdiox/genmai-90M", revision: "v0.1.0"),
+    info: GenmaiModelInfo(version: "2.0.0", repository: "subdiox/genmai-90M", revision: "v2.0.0-coreml"),
     files: [
       .init(name: "config.json", size: 10, checksum: .gitBlob("00")),
-      .init(name: "tokenizer.json", size: 20, checksum: .gitBlob("00")),
-      .init(name: "model-coreml.zip", size: 1000, checksum: .sha256("00")),
+      .init(name: "vocab.txt", size: 10, checksum: .gitBlob("00")),
+      .init(name: "relwords.json", size: 10, checksum: .gitBlob("00")),
+      .init(name: "model-bert-coreml.zip", size: 1000, checksum: .sha256("00")),
     ])
 
   @Test func enablingAIInstallsTheModelAndTurnsItOn() async throws {

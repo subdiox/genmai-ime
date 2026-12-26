@@ -1,4 +1,4 @@
-// Extracts zip archives (not part of Mozc): the model release's `model-coreml.zip`. Foundation has no zip API and an
+// Extracts zip archives (not part of Mozc): the model release's `model-bert-coreml.zip`. Foundation has no zip API and an
 // iOS app cannot run `ditto`, so the archive is read here: the central directory gives each file's name, method,
 // sizes and local header; stored files are copied and deflated ones inflated with the Compression framework (its
 // `zlib` algorithm is raw DEFLATE, as in zip). Zip64, encryption and other methods are not supported (the archives

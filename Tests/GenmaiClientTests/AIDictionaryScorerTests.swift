@@ -63,12 +63,18 @@ struct AIDictionaryScorerTests {
     #expect(personal.preferredSpelling(reading: word.key, over: "科学習", context: "") == nil)
   }
 
-  @Test func voicedCompoundSuffix() {
-    let r = "れんしゅうじあい"
-    let lattice = scorer.lattice(r)
-    #expect(lattice[5].filter { $0.end == r.count && $0.text == "試合" }.count == 1)
-    #expect(lattice[5].contains { $0.text == "慈愛" })
-    #expect(scorer.lattice("").isEmpty)
+  @Test func nbestAndNumbers() {
+    let pool = scorer.candidates("こうえん")
+    #expect(pool.count <= 32)
+    #expect(Set(pool.map(\.text)).count == pool.count)
+    #expect(pool.map(\.cost) == pool.map(\.cost).sorted())
+    #expect(pool.contains { $0.text == "公園" })
+    #expect(pool.contains { $0.text == "講演" })
+    #expect(scorer.candidates("").isEmpty)
+    #expect(scorer.candidates("さんぜんえん").contains { $0.text == "3000円" })
+    var numbers = Set<String>()
+    SpokenNumbers.enumerate("いちまんにせん") { _, value in numbers.insert(value) }
+    #expect(numbers.contains("12000"))
   }
 
   @Test func costs() throws {
@@ -80,33 +86,11 @@ struct AIDictionaryScorerTests {
     #expect(scorer.cost("今日は", reading: "あしたは") == nil)
   }
 
-  @Test func rerank() {
-    let reading = "くさかべちょうにいきました"
-    let texts = ["草壁町に行きました", "日下部町に行きました", "くさかべ町に行きました"]
-    let scores = [-1.0, -1.5, -4.0]
-    #expect(scorer.rerank(texts, scores: scores, reading: reading, weight: 0) == texts)
-    #expect(scorer.rerank(texts, scores: scores, reading: reading, weight: 1).first == "日下部町に行きました")
-    // only texts that differ in kanji compete: the kana spelling keeps its place
-    #expect(scorer.rerank(texts, scores: scores, reading: reading, weight: 1).last == "くさかべ町に行きました")
-  }
-
   @Test func bestPath() throws {
     let path = try #require(scorer.bestPath("くさかべちょうにいきました"))
     #expect(path.text == "日下部町に行きました")
     #expect(path.properNouns.map(\.surface).contains("日下部町"))
     #expect(scorer.bestPath("") == nil)
-  }
-
-  @Test func proposals() {
-    let reading = "くさかべちょうにいきました"
-    // the dictionary's text, and the top with the name written for its kana
-    #expect(
-      scorer.propose(reading: reading, texts: ["クサカベチョウにいきました", "日下部町に行きました"])
-        == ["日下部町に行きました", "日下部町にいきました"])
-    // the top already has the name: nothing to propose
-    #expect(scorer.propose(reading: reading, texts: ["日下部町に行きました"]).isEmpty)
-    // no proper noun on the dictionary's path
-    #expect(scorer.propose(reading: "きょうはいいてんきですね", texts: ["今日はいい天気ですね"]).isEmpty)
   }
 
   /// A user dictionary word is proposed like a proper noun, whatever its part of speech.
@@ -116,23 +100,13 @@ struct AIDictionaryScorerTests {
     let scorer = try AIDictionaryScorer(
       dataManager: OssDataManager.create(), userDictionary: OneWordDictionary(word))
     let reading = "ぽにょまるさんがきた"
-    let lattice = scorer.lattice(reading)
-    #expect(lattice[0].contains { $0.end == word.key.count && $0.text == word.value })
-    #expect(lattice[0].contains { $0.end == 1 && $0.text == "ポ" })
-    #expect(lattice[0].contains { $0.end == 1 && $0.text == "ぽ" })
     let path = try #require(scorer.bestPath(reading))
     #expect(path.text.hasPrefix("穂仁与丸"))
     #expect(path.properNouns.contains { $0.surface == "穂仁与丸" && $0.user })
-    #expect(scorer.propose(reading: reading, texts: ["ポニョマルさんが来た"]).contains("穂仁与丸さんが来た"))
+    #expect(scorer.candidates(reading).contains { $0.text.hasPrefix("穂仁与丸") })
     #expect(scorer.cost("穂仁与丸さんが来た", reading: reading) != nil)
     // without it, nothing to propose for this name
-    #expect(!self.scorer.propose(reading: reading, texts: ["ポニョマルさんが来た"]).contains("穂仁与丸さんが来た"))
-  }
-
-  /// The name is put in for the part of the AI's text that reads as it, kana or other kanji; the rest stays.
-  @Test func proposalsKeepTheRestOfTheTop() {
-    let proposals = scorer.propose(reading: "にしかんきにいってきました", texts: ["西換気に行って来ました"])
-    #expect(proposals.contains("西神吉に行って来ました"))
+    #expect(!self.scorer.candidates(reading).contains { $0.text.hasPrefix("穂仁与丸") })
   }
 
   /// The words the user committed (the prediction history) are proposed like user dictionary words, until the
@@ -153,29 +127,13 @@ struct AIDictionaryScorerTests {
     let learned = AILearnedWords(storage: storage, posID: 1851)
     let scorer = try AIDictionaryScorer(dataManager: OssDataManager.create(), learnedWords: learned)
     let reading = "ぽにょまるさんがきた"
-    #expect(scorer.propose(reading: reading, texts: ["ポニョマルさんが来た"]).contains("穂仁与丸さんが来た"))
+    #expect(scorer.candidates(reading).contains { $0.text.hasPrefix("穂仁与丸") })
     #expect(scorer.cost("穂仁与丸さんが来た", reading: reading) != nil)
     storage.clear()
     learned.invalidate()
-    #expect(!scorer.propose(reading: reading, texts: ["ポニョマルさんが来た"]).contains("穂仁与丸さんが来た"))
+    #expect(!scorer.candidates(reading).contains { $0.text.hasPrefix("穂仁与丸") })
     #expect(scorer.cost("穂仁与丸さんが来た", reading: reading) == nil)
     await storage.wait()
   }
 
-  @Test func proposalsCompeteWhateverTheirKana() {
-    let reading = "くさかべちょうにいきました"
-    let texts = ["クサカベチョウに行きました", "草壁町に行きました", "日下部町に行きました"]
-    // a proposal competes whatever its kana, with its own weight
-    let proposals = ["日下部町に行きました"]
-    #expect(
-      scorer.rerank(texts, scores: [-3, -3.5, -6], reading: reading, weight: 1, proposals: proposals).first
-        == "日下部町に行きました")
-    #expect(
-      scorer.rerank(
-        texts, scores: [-3, -3.5, -6], reading: reading, weight: 1, proposals: proposals, proposalWeight: 0
-      ).first == "クサカベチョウに行きました")
-    // not as an ordinary candidate
-    #expect(
-      scorer.rerank(texts, scores: [-3, -3.5, -6], reading: reading, weight: 1).first != "日下部町に行きました")
-  }
 }

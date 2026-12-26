@@ -1,12 +1,4 @@
-// Download and installation of the genmai model (not part of Mozc).
-//
-// The settings and CLI download the latest dictionary-aware release from Hugging Face:
-// config.json, tokenizer.json and `model-coreml.zip` (`genmai_coreml.json` + `genmai.mlpackage`, or
-// `genmai_0.mlpackage`, ... for a model split into chunks), each checked against the checksum Hugging Face lists.
-// The archive is extracted (`ZipArchive`), the packages are compiled, and they are installed as `genmai*.mlmodelc` with
-// `genmai_coreml.json`, config.json, tokenizer.json and `genmai_model.json` (which model and release is installed).
-// The release's fp32 `model.safetensors` (HF layout, for transformers) is not downloaded.
-
+// Genmai v2 distribution. 1.x ignores the -coreml tags and does not recognize the archive name.
 import CoreML
 import Foundation
 import GenmaiBase
@@ -42,7 +34,7 @@ public struct GenmaiModelInfo: Codable, Equatable, Sendable {
   public static let fileName = "genmai_model.json"
 
   /// The info of the model in `directory`; nil when it was not installed from a release (e.g. by
-  /// `genmai-cli prepare`, or by an older version of the IME).
+  /// a locally compiled export).
   public static func load(from directory: URL) -> GenmaiModelInfo? {
     guard let data = try? Data(contentsOf: directory.appending(path: fileName)) else { return nil }
     return try? JSONDecoder().decode(GenmaiModelInfo.self, from: data)
@@ -55,8 +47,8 @@ public struct GenmaiModelInfo: Codable, Equatable, Sendable {
   }
 }
 
-/// A model release on Hugging Face (a vX.Y.Z tag of a model repository), with the files the IME installs (config,
-/// tokenizer, the Core ML model) and their checksums, as listed by the Hugging Face API.
+/// A model release on Hugging Face (a v2.Y.Z-coreml tag of a model repository), with the files the IME installs (config,
+/// vocabulary, related words and the Core ML archive) and their checksums, as listed by the Hugging Face API.
 public struct GenmaiModelRelease: Equatable, Sendable {
   public struct File: Equatable, Sendable {
     public enum Checksum: Equatable, Sendable {
@@ -85,13 +77,9 @@ public struct GenmaiModelRelease: Equatable, Sendable {
     self.files = files
   }
 
-  /// The Core ML model of a release: an archive of its shapes (`genmai_coreml.json`) and its packages
-  /// (`genmai*.mlpackage`). A Core ML model in a format this IME cannot run must be released under another name.
-  public static let coreMLArchiveName = "model-coreml.zip"
-  /// The Core ML package format this IME runs (`GenmaiCoreMLConfig.supportedFormat` in GenmaiAI).
-  public static let coreMLFormat = "genmai-coreml-1"
-  /// The files to download, in this order.
-  public static let fileNames = ["config.json", "tokenizer.json", coreMLArchiveName]
+  public static let coreMLArchiveName = "model-bert-coreml.zip"
+  public static let coreMLFormat = "genmai-bert-2"
+  public static let fileNames = ["config.json", "vocab.txt", "relwords.json", coreMLArchiveName]
 
   public var downloadSize: Int64 { files.reduce(0) { $0 + $1.size } }
 
@@ -102,7 +90,7 @@ public struct GenmaiModelRelease: Equatable, Sendable {
 
   // MARK: - Hugging Face API
 
-  /// The newest release this IME can run: the release tags (vX.Y.Z) newest first, the first whose config.json
+  /// The newest release this IME can run: the release tags (v2.Y.Z-coreml) newest first, the first whose config.json
   /// `isCompatible` and that has `fileNames`.
   public static func latest(repository: String, session: URLSession = .shared) async throws
     -> GenmaiModelRelease
@@ -127,10 +115,12 @@ public struct GenmaiModelRelease: Equatable, Sendable {
   public static func fetch(
     repository: String, tag: String, version: String? = nil, session: URLSession = .shared
   ) async throws -> GenmaiModelRelease {
+    guard let parsed = Self.modelVersion(ofTag: tag), version == nil || version == parsed else {
+      throw AIModelInstallError.noRelease(repository)
+    }
     let tree = try await fetch(apiURL(repository, "tree/\(tag)"), name: "file list of \(tag)", session: session)
-    let version = version ?? Self.version(ofTag: tag) ?? tag
     return GenmaiModelRelease(
-      info: GenmaiModelInfo(version: version, repository: repository, revision: tag), files: try files(tree))
+      info: GenmaiModelInfo(version: parsed, repository: repository, revision: tag), files: try files(tree))
   }
 
   static func apiURL(_ repository: String, _ path: String) -> URL {
@@ -144,14 +134,22 @@ public struct GenmaiModelRelease: Equatable, Sendable {
     return data
   }
 
-  /// "v1.2.3" / "1.2.3" → "1.2.3"; nil for other tags.
+  /// A separate tag namespace keeps v2 out of the 1.x release list.
+  static func modelVersion(ofTag tag: String, appVersion: String = VersionDef.kProductVersion) -> String? {
+    guard tag.hasPrefix("v2."), tag.hasSuffix("-coreml"),
+      compareVersions(appVersion, "2.0.0") != .orderedAscending
+    else { return nil }
+    return version(ofTag: String(tag.dropLast("-coreml".count)))
+  }
+
+  /// Plain semantic versions are also used by GitHub app updates.
   static func version(ofTag tag: String) -> String? {
-    let v = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
-    let parts = v.split(separator: ".", omittingEmptySubsequences: false)
-    guard parts.count == 3, parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isASCII) && Int($0) != nil }) else {
+    let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
+    let parts = version.split(separator: ".", omittingEmptySubsequences: false)
+    guard parts.count == 3, parts.allSatisfy({ Int($0) != nil && $0.allSatisfy { $0.isASCII && $0.isNumber } }) else {
       return nil
     }
-    return v
+    return version
   }
 
   /// Orders versions "1.10.0" > "1.9.2".
@@ -162,10 +160,6 @@ public struct GenmaiModelRelease: Equatable, Sendable {
       let p = i < x.count ? x[i] : 0
       let q = i < y.count ? y[i] : 0
       if p != q { return p < q ? .orderedAscending : .orderedDescending }
-    }
-    // The stable release replaces the locally installed preview of the same version.
-    if a.hasSuffix("-rc1") != b.hasSuffix("-rc1") {
-      return a.hasSuffix("-rc1") ? .orderedAscending : .orderedDescending
     }
     return .orderedSame
   }
@@ -178,7 +172,7 @@ public struct GenmaiModelRelease: Equatable, Sendable {
       throw AIModelInstallError.badResponse("refs")
     }
     let releases = tags.compactMap { t -> (version: String, tag: String)? in
-      guard let name = t["name"] as? String, let v = version(ofTag: name) else { return nil }
+      guard let name = t["name"] as? String, let v = modelVersion(ofTag: name) else { return nil }
       return (v, name)
     }
     return releases.sorted { compareVersions($0.version, $1.version) == .orderedDescending }
@@ -222,15 +216,17 @@ public struct GenmaiModelRelease: Equatable, Sendable {
     return json["format"] as? String == coreMLFormat
   }
 
-  /// Only offer releases trained with dictionary hints.
   public static func isCompatible(config: Data) -> Bool {
     guard let json = try? JSONSerialization.jsonObject(with: config) as? [String: Any],
-      json["model_type"] as? String == "gpt2",
-      ["n_layer", "n_embd", "n_head", "vocab_size", "n_positions"].allSatisfy({ json[$0] is NSNumber })
-    else {
-      return false
-    }
-    return json["genmai_prompt_format"] as? String == "zenzlc-dict1"
+      json["model_type"] as? String == "bert", json["architectures"] as? [String] == ["Converter"],
+      json["hidden_act"] as? String == "gelu"
+    else { return false }
+    let dimensions = [
+      "num_hidden_layers": 12, "num_attention_heads": 12, "hidden_size": 768,
+      "intermediate_size": 2304, "vocab_size": 6930, "max_position_embeddings": 64, "type_vocab_size": 2,
+      "pad_token_id": 0,
+    ]
+    return dimensions.allSatisfy { json[$0.key] as? Int == $0.value }
   }
 }
 
@@ -257,7 +253,7 @@ public enum AIModelInstaller {
     case downloading(received: Int64, total: Int64)
     case verifying
     case installing
-    /// Loading the installed model once for the Neural Engine (its first load compiles it).
+    /// Open all fixed-length functions before making the model available.
     case preparing
   }
 
@@ -273,6 +269,11 @@ public enum AIModelInstaller {
     _ release: GenmaiModelRelease, to directory: URL,
     cacheDirectory: URL = AIModelInstaller.cacheDirectory, progress: @escaping @Sendable (Phase) -> Void = { _ in }
   ) async throws {
+    guard GenmaiModelRelease.modelVersion(ofTag: release.info.revision) == release.info.version,
+      release.files.map(\.name) == GenmaiModelRelease.fileNames
+    else {
+      throw AIModelInstallError.badModel("Genmai 2 requires a v2 Core ML release")
+    }
     let files = release.files
     let fm = FileManager.default
     let downloads = cacheDirectory.appending(
@@ -316,83 +317,58 @@ public enum AIModelInstaller {
     guard let data = try? Data(contentsOf: config), GenmaiModelRelease.isSupportedCoreML(config: data) else {
       throw AIModelInstallError.badModel("\(GenmaiModelRelease.coreMLArchiveName) is not a model this IME runs")
     }
-    let packages = coreMLModelFiles(in: extracted).filter { $0.hasSuffix(".mlpackage") }
-    guard !packages.isEmpty else {
-      throw AIModelInstallError.badModel("no Core ML package in \(GenmaiModelRelease.coreMLArchiveName)")
-    }
+    let package = extracted.appending(path: "genmai.mlpackage")
+    let lex = extracted.appending(path: "lex.bin")
+    guard let spec = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+      spec["version"] as? String == release.info.version,
+      let count = spec["entries"] as? Int, (1...100_000_000).contains(count),
+      (spec["shortlist"] as? [NSNumber])?.count == 16, (spec["combine"] as? [NSNumber])?.count == 24,
+      try lex.resourceValues(forKeys: [.fileSizeKey]).fileSize == count * 12
+    else { throw AIModelInstallError.badModel("v2 ranking tables") }
     progress(.installing)
-    // compiling takes seconds; the Neural Engine compiles each once more on the first load (cached by the system)
-    var compiledNames: [String] = []
-    for package in packages {
-      let name = String(package.dropLast(".mlpackage".count)) + ".mlmodelc"
-      let compiled = try await MLModel.compileModel(at: extracted.appending(path: package))
-      defer { try? fm.removeItem(at: compiled) }
-      try fm.moveItem(at: compiled, to: staging.appending(path: name))
-      compiledNames.append(name)
-    }
+    let compiled = try await MLModel.compileModel(at: package)
+    defer { try? fm.removeItem(at: compiled) }
+    let target = staging.appending(path: "genmai.mlmodelc")
+    try fm.moveItem(at: compiled, to: target)
     try fm.moveItem(at: config, to: staging.appending(path: coreMLConfigFileName))
-    for name in ["config.json", "tokenizer.json"] {
-      try fm.moveItem(at: downloads.appending(path: name), to: staging.appending(path: name))
+    try fm.moveItem(at: lex, to: staging.appending(path: "lex.bin"))
+    for file in files.dropLast() {
+      try fm.copyItem(at: downloads.appending(path: file.name), to: staging.appending(path: file.name))
     }
     try release.info.save(to: staging)
+    progress(.preparing)
+    for name in ["score16", "main", "score64"] {
+      try Task.checkCancellation()
+      let options = MLModelConfiguration()
+      options.functionName = name
+      _ = try await MLModel.load(contentsOf: target, configuration: options)
+    }
     try Task.checkCancellation()
-    // config and tokenizer first, genmai_coreml.json after the compiled models, genmai_model.json last: a directory
-    // whose genmai_coreml.json is there always has the matching model, config and tokenizer
-    for name in ["config.json", "tokenizer.json"] + compiledNames + [coreMLConfigFileName, GenmaiModelInfo.fileName] {
+    for name in installedFiles {
       try replace(directory.appending(path: name), with: staging.appending(path: name))
     }
-    for name in coreMLModelFiles(in: directory) where !compiledNames.contains(name) {
-      try? fm.removeItem(at: directory.appending(path: name))
-    }
-    // Warm every decoder at its final path so that the IME can use the
-    // same Core ML cache as soon as it receives the reload notification.
-    progress(.preparing)
-    let functions = preparationFunctions(config: data, packageCount: compiledNames.count)
-    for name in compiledNames {
-      for function in functions {
-        let configuration = MLModelConfiguration()
-        configuration.computeUnits = .cpuAndNeuralEngine
-        configuration.functionName = function
-        _ = try? await MLModel.load(contentsOf: directory.appending(path: name), configuration: configuration)
-      }
-    }
+    for name in legacyFiles(in: directory) { try? fm.removeItem(at: directory.appending(path: name)) }
     try? fm.removeItem(at: downloads)
   }
 
-  static func preparationFunctions(config: Data, packageCount: Int) -> [String] {
-    var names = ["prefill", "decode"]
-    guard packageCount == 1,
-      let json = try? JSONSerialization.jsonObject(with: config) as? [String: Any],
-      let slots = json["prompt_slots"] as? Int, let width = json["tree_width"] as? Int,
-      width > 0, width <= slots
-    else { return names }
-    names.append("tree")
-    for n in Set(json["sentence_widths"] as? [Int] ?? []).sorted() where n > width && n <= slots {
-      names.append("tree\(n)")
-    }
-    return names
-  }
-
-  /// The Core ML model's shapes in the model directory (`GenmaiCoreMLModel.configFileName` in GenmaiAI).
   public static let coreMLConfigFileName = "genmai_coreml.json"
 
-  /// The Core ML models in `directory` (`genmai*.mlmodelc` / `genmai*.mlpackage`).
-  public static func coreMLModelFiles(in directory: URL) -> [String] {
+  /// Remove the old tokenizer and split packages only after the v2 installation succeeds.
+  private static func legacyFiles(in directory: URL) -> [String] {
     let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-    return names.filter { $0.hasPrefix("genmai") && ($0.hasSuffix(".mlmodelc") || $0.hasSuffix(".mlpackage")) }
-      .sorted()
+    return names.filter {
+      $0 == "tokenizer.json" || $0 == "genmai.mlpackage"
+        || $0.wholeMatch(of: /genmai_[0-9]+\.(mlmodelc|mlpackage)/) != nil
+    }
   }
 
-  /// The files an installation writes (and `uninstall` removes), besides the Core ML models.
-  static let installedFiles = [
-    "config.json", "tokenizer.json", coreMLConfigFileName, GenmaiModelInfo.fileName,
-  ]
+  static let installedFiles = AIModelStatus.requiredFiles + ["genmai.mlmodelc", GenmaiModelInfo.fileName]
 
   /// Removes the model from `directory`: only the model's own files; the directory itself only if nothing else
   /// is left in it. Also drops downloads kept from an interrupted installation.
   public static func uninstall(from directory: URL, cacheDirectory: URL = AIModelInstaller.cacheDirectory) throws {
     let fm = FileManager.default
-    for name in installedFiles + coreMLModelFiles(in: directory) {
+    for name in installedFiles + legacyFiles(in: directory) {
       let url = directory.appending(path: name)
       if fm.fileExists(atPath: url.path) {
         try fm.removeItem(at: url)

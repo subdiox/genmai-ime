@@ -107,12 +107,11 @@ public final class AIConversionHook: Sendable {
     var checker: AIReadingChecker?
     var scorer: AIDictionaryScorer?
     var posMatcher: PosMatcher?
-    var task: Task<Void, Never>?
+    var task: AIDictionaryLoad?
   }
 
-  /// The reading check of AI candidates and the dictionary scorer that reorders them, built in the background from
-  /// the engine's data set once AI conversion is enabled. Until they are ready, candidates are not checked / kept in
-  /// the model's order.
+  /// The reading check of AI candidates and the dictionary that supplies the model candidates, built in the background from
+  /// the engine's data set once AI conversion is enabled. The ranker waits for this task.
   private let readingCheck = Mutex(ReadingCheckState())
 
   public init(
@@ -134,16 +133,7 @@ public final class AIConversionHook: Sendable {
 
   public func apply(_ settings: AIConversionSettings) {
     let s = settings.sanitized
-    let previous = state.withLock { state in
-      let previous = state.settings
-      state.settings = s
-      return previous
-    }
-    if previous.dictionaryWeight != s.dictionaryWeight
-      || previous.dictionaryProposalWeight != s.dictionaryProposalWeight
-    {
-      augmenter.invalidateDictionaryResults()
-    }
+    state.withLock { $0.settings = s }
     debugLog.configure(enabled: s.enabled && s.debugLog)
     augmenter.configure(s)
     startReadingCheckIfNeeded()
@@ -202,50 +192,22 @@ public final class AIConversionHook: Sendable {
         } catch {
           GenmaiLog.error("AI reading check unavailable: \(error)")
         }
-        guard let self else { return }
+        guard let self else { return nil }
         self.readingCheck.withLock {
           $0.checker = checker
           $0.scorer = scorer
           $0.posMatcher = PosMatcher(dataManager.getPosMatcherData())
         }
-        if let scorer {
-          // the weight is read at each conversion, so that a settings reload applies at once
-          self.augmenter.setDictionaryAdvice(
-            AIDictionaryAdvice(
-              lattice: { [weak self] reading in
-                guard let weight = self?.settings.dictionaryWeight, weight > 0 else { return nil }
-                return scorer.lattice(reading)
-              },
-              properNouns: { [weak self] reading in
-                guard let weight = self?.settings.dictionaryWeight, weight > 0 else { return [] }
-                return scorer.bestPath(reading)?.properNouns.map(\.surface) ?? []
-              },
-              draft: { [weak self] reading in
-                guard let weight = self?.settings.dictionaryWeight, weight > 0 else { return nil }
-                return scorer.bestPath(reading)?.text
-              },
-              preferredSpelling: { [weak self] reading, top, context in
-                guard let weight = self?.settings.dictionaryWeight, weight > 0 else { return nil }
-                return scorer.preferredSpelling(reading: reading, over: top, context: context)
-              },
-              propose: { [weak self] reading, texts in
-                guard let weight = self?.settings.dictionaryWeight, weight > 0 else { return [] }
-                return scorer.propose(reading: reading, texts: texts)
-              },
-              rerank: { [weak self] texts, scores, reading, proposals in
-                guard let settings = self?.settings.sanitized, settings.dictionaryWeight > 0 else { return texts }
-                return scorer.rerank(
-                  texts, scores: scores, reading: reading, weight: settings.dictionaryWeight, proposals: proposals,
-                  proposalWeight: settings.dictionaryProposalWeight)
-              }))
-        }
+        return scorer
       }
+      // Queue the dictionary before the first keystroke, even while it is being built.
+      augmenter.setDictionary(r.task)
     }
   }
 
   /// Waits until the reading check is built (evaluation, tests); returns at once if it is not being built.
   public func waitForReadingCheck() async {
-    await readingCheck.withLock { $0.task }?.value
+    _ = await readingCheck.withLock { $0.task }?.value
   }
 
   /// The AI texts in the conversion character form, without empty and duplicate ones, and without those that do
@@ -268,10 +230,10 @@ public final class AIConversionHook: Sendable {
   /// (`PosMatcher.isUniqueNoun`) and the AI either wrote the segments' reading in kana where Mozc has kanji
   /// (莇平 → アザミヒラ) or differs only in kanji and the dictionary rates the AI's spelling at least
   /// `dictionaryWordMargin` worse (or cannot produce it): the model writes names it does not know in kana or invents
-  /// spellings (日下部町 → 草壁町), Mozc's dictionary knows them. Off without the scorer or with `dictionary_weight` 0.
-  func dictionaryWordRule(_ settings: AIConversionSettings) -> (AIConversionMerger.Piece, String, [Candidate]) -> Bool {
+  /// spellings (日下部町 → 草壁町), Mozc's dictionary knows them. Off without the scorer.
+  func dictionaryWordRule() -> (AIConversionMerger.Piece, String, [Candidate]) -> Bool {
     let (scorer, posMatcher) = readingCheck.withLock { ($0.scorer, $0.posMatcher) }
-    guard settings.dictionaryWeight > 0, let scorer, let posMatcher else { return { _, _, _ in false } }
+    guard let scorer, let posMatcher else { return { _, _, _ in false } }
     return { engine, ai, tops in
       guard tops.contains(where: { posMatcher.isUniqueNoun($0.lid) }) else { return false }
       if engine.value.contains(where: AIReadingChecker.isKanji), Japanese.katakanaToHiragana(ai) == engine.key {
@@ -447,7 +409,7 @@ public final class AIConversionHook: Sendable {
       let rejected = Set(state.withLock { $0.rejected })
       record.outcome = AIConversionMerger.apply(
         texts, to: segments, request: request, converter: converter, maxCandidates: settings.candidateCount,
-        rejected: { rejected.contains($0) }, keepsDictionaryWord: dictionaryWordRule(settings))
+        rejected: { rejected.contains($0) }, keepsDictionaryWord: dictionaryWordRule())
     }
     let finished = record
     state.withLock {
@@ -539,7 +501,7 @@ public final class AIConversionHook: Sendable {
     let outcome = AIConversionMerger.apply(
       texts, to: conversion, request: conversionRequest, converter: converter,
       maxCandidates: settings.candidateCount, rejected: { rejected.contains($0) },
-      keepsDictionaryWord: dictionaryWordRule(settings))
+      keepsDictionaryWord: dictionaryWordRule())
     let shown = Self.topValue(conversion)
     let segment = segments.mutableConversionSegment(0)
     let engineTop = segment.candidatesSize > 0 ? segment.candidate(0).value : ""
@@ -642,8 +604,7 @@ public final class AIConversionHook: Sendable {
     let start = ContinuousClock.now
     let deadline = start + stallLimit
     return Task.detached { [weak self] in
-      // The first of: the result (or its error), the timeout. On timeout the conversion is cancelled but not
-      // awaited (it stops at its next decode step; a long prefill cannot be interrupted).
+      // A timeout cancels the task. Core ML finishes the current batch before observing cancellation.
       enum Event {
         case done(String?)
         case timeout

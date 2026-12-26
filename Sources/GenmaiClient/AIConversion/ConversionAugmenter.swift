@@ -44,44 +44,12 @@ public protocol ConversionAugmenter: AnyObject, Sendable {
   /// Diagnostics of the ready result for `reading` / `context` (debug log), if any.
   func resultInfo(reading: String, context: String) -> AIResultInfo?
 
-  /// The dictionary's say in each result before it is stored or returned; nil: the model's candidates in its order
-  /// (`AIConversionHook` sets one built on `AIDictionaryScorer`).
-  func setDictionaryAdvice(_ advice: AIDictionaryAdvice?)
+  /// Supplies the current conversion dictionary and learned words.
+  func setDictionary(_ advice: AIDictionaryLoad?)
   func invalidateDictionaryResults()
 }
 
-/// What the dictionary adds to an AI result.
-public struct AIDictionaryAdvice: Sendable {
-  public var lattice: @Sendable (String) -> [[(end: Int, text: String)]]?
-  /// Surface forms on the best dictionary path, in reading order.
-  public var properNouns: @Sendable (String) -> [String]
-  /// Best dictionary conversion for speculative verification.
-  public var draft: @Sendable (String) -> String?
-  /// Whole-reading lexical evidence after contextual ranking.
-  public var preferredSpelling: @Sendable (String, String, String) -> String?
-  /// Texts the model is to score and add to its candidates.
-  public var propose: @Sendable (_ reading: String, _ texts: [String]) -> [String]
-  /// Reorders the candidates: (texts, the model's log-probs, reading, the proposed texts) → texts.
-  public var rerank:
-    @Sendable (_ texts: [String], _ scores: [Double], _ reading: String, _ proposals: [String]) -> [String]
-
-  public init(
-    lattice: @escaping @Sendable (String) -> [[(end: Int, text: String)]]? = { _ in nil },
-    properNouns: @escaping @Sendable (String) -> [String] = { _ in [] },
-    draft: @escaping @Sendable (String) -> String? = { _ in nil },
-    preferredSpelling: @escaping @Sendable (String, String, String) -> String? = { _, _, _ in nil },
-    propose: @escaping @Sendable (_ reading: String, _ texts: [String]) -> [String],
-    rerank:
-      @escaping @Sendable (_ texts: [String], _ scores: [Double], _ reading: String, _ proposals: [String]) -> [String]
-  ) {
-    self.lattice = lattice
-    self.properNouns = properNouns
-    self.draft = draft
-    self.preferredSpelling = preferredSpelling
-    self.propose = propose
-    self.rerank = rerank
-  }
-}
+public typealias AIDictionaryLoad = Task<AIDictionaryScorer?, Never>
 
 /// Diagnostics of a finished AI result.
 public struct AIResultInfo: Equatable, Sendable {

@@ -11,7 +11,6 @@ func runSegmentEval() async throws {
   guard let n = Int(option("--top") ?? "10"), (1...200).contains(n),
     let window = Int(left ?? "500"), (0...500).contains(window)
   else { fail("Expected --top 1...200 and --left 0...500") }
-  let contextual = flag("--contextual")
   let profile = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
   try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: true)
   defer { try? FileManager.default.removeItem(at: profile) }
@@ -19,7 +18,7 @@ func runSegmentEval() async throws {
   let engine = try Engine.createEngine(OssDataManager.create(path: path))
   let model = await loadConverter()
   guard args.count == 1 else { fail("segment-eval requires one evaluation set") }
-  let capacity = await model.promptCapacity
+  let capacity = 19
   var maximum = 0
   let items = try loadSet(args[0])
   var correct = 0
@@ -49,25 +48,10 @@ func runSegmentEval() async throws {
       let reading = left == nil ? item.query : segment.key
       let suffix = defaults.dropFirst(j + 1).joined()
       let outputs = left == nil ? pool.map { text + $0 + suffix } : pool
-      let prompt = GenmaiPrompt.ids(model.tokenizer, reading: reading, context: context).count
-      let needed = prompt + (outputs.map { model.tokenizer.encode($0).count }.max() ?? 0) + 1
-      maximum = max(maximum, needed)
-      guard needed <= capacity, context.unicodeScalars.count <= GenmaiPrompt.maxContextLength else {
-        fail("Full context exceeds model capacity at item \(i), segment \(j): \(needed) slots")
-      }
+      maximum = max(maximum, reading.unicodeScalars.count)
+      guard maximum <= capacity else { fail("Reading exceeds 19 characters, use --left 24") }
       let scores = try await model.score(outputs, reading: reading, context: context)
-      guard scores.allSatisfy({ $0?.isFinite == true }) else { fail("Unscored candidate at item \(i)") }
-      var ranked = zip(outputs, scores).compactMap { value, score in
-        score.map { GenmaiCandidate(text: value, score: $0) }
-      }.sorted { $0.score > $1.score }
-      if contextual {
-        ranked = try await model.rerank(ranked, context: context, includeProposals: true)
-      }
-      var order = ranked.map(\.text)
-      if contextual {
-        order = try await model.rankInContext(order, reading: reading, context: context)
-      }
-      guard let best = order.first, let choice = outputs.firstIndex(of: best) else { fail("No winner") }
+      guard let choice = scores.indices.max(by: { scores[$0] < scores[$1] }) else { fail("No winner") }
       let winner = pool[choice]
       original += first
       text += winner
@@ -95,6 +79,6 @@ func runSegmentEval() async throws {
     print(String(decoding: try JSONSerialization.data(withJSONObject: row), as: UTF8.self))
   }
   print(
-    "N=\(n) left=\(left ?? "full") slots=\(maximum)/\(capacity) contextual=\(contextual) segments=\(count) items=\(items.count) plain=\(plain) ranked=\(correct) reachable=\(available)"
+    "N=\(n) left=\(left ?? "full") slots=\(maximum)/\(capacity) segments=\(count) items=\(items.count) plain=\(plain) ranked=\(correct) reachable=\(available)"
   )
 }

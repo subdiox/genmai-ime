@@ -108,88 +108,17 @@ mozc/src/...` provenance comments.
 
 ## AI conversion (GenmaiAI)
 
-Genmai downloads a single dictionary-aware model from `subdiox/genmai-90M`. The `zenzlc-dict1` prompt includes
-proper nouns from the dictionary. `GenmaiConstraint` intersects the byte-level vocabulary and the spelling lattice
-for each chunk, including draft verification. The exact pass applies the self-LM scores from config.json.
+Genmai 2 uses a bidirectional BERT ranker. See [DEVELOPMENT.md](DEVELOPMENT.md#dictionary-and-model-changes)
+for the export, installation, evaluation and release procedure. The 1.x app and Python checkpoint tags
+are separate from Core ML tags (`v2.Y.Z-coreml`).
 
-- `GenmaiTokenizer` (byte-level BPE from tokenizer.json, ids identical to the HF GPT2Tokenizer; fixtures in
-  `Tests/Fixtures/genmai/`), `GenmaiPrompt` (format `zenzlc`: left context first, up to 500 characters, then the
-  katakana reading; lengths in **Unicode scalars**), `GenmaiCoreMLModel` (the decoder, below), the shared beam
-  search (GenmaiSearch.swift: `genBatch` / `extend` / `convert` / `split` at 40-character chunks,
-  `score`), `GenmaiConverter` (actor owning the model; `workLock` serializes and measures the work of all
-  converters), `GenmaiIncrementalConverter` (converts finished chunks while typing).
-- The model is downloaded separately. `GenmaiModelRelease.latest(repository:)`
-  (GenmaiClient/AIConversion) asks the Hugging Face API for the repository's tags (`/api/models/<repository>/refs`),
-  takes the vX.Y.Z tags newest first and returns the first whose config.json this IME can run (`isCompatible`: gpt2,
-  `genmai_prompt_format` zenzlc-dict1) and that has config.json, tokenizer.json and `model-coreml.zip`, with
-  their sizes and checksums from `/api/models/.../tree/<tag>` (LFS sha256 for the archive, git blob sha1 for the
-  small files). **Nothing about a release is hard-coded**: publishing a new tag is enough, unless it needs decoder
-  changes (then give it another prompt format / model type, or another archive name for a Core ML format older IMEs
-  cannot run, so they skip it). `AIModelInstaller.install(release)` downloads the files (kept in
-  `~/Library/Caches/Genmai/download/<repo>@<tag>` until the install succeeds), verifies the checksums and the config,
-  extracts the archive (`ZipArchive`: central directory + stored / deflated entries inflated with the Compression
-  framework; Foundation has no zip API and iOS cannot run `ditto`), checks the format in `genmai_coreml.json`, compiles each package (`MLModel.compileModel`),
-  replaces config.json / tokenizer.json / `genmai*.mlmodelc` / `genmai_coreml.json` / `genmai_model.json` (installed
-  repository and release) one at a time (other files are left alone) and then loads the installed functions once on
-  the Neural Engine (phase `preparing`): the first ANE load compiles the model (~20 s for genmai-310M) and the system
-  caches that **per path** (another process loads it in 0.3 s; a copied or moved model compiles again), so it must
-  happen at the final path. The default directory is `~/Library/Application Support/Genmai/models/genmai-90M`.
-  Install via the AI tab, welcome window or `genmai-cli install [--tag vX.Y.Z]`. Tests respect `GENMAI_MODEL_DIR`.
-- **New model release:** convert the fp32 checkpoint with `Tools/coreml/genmai_coreml.py` (below; it writes
-  `model-coreml.zip`), check it (`genmai-cli eval --model <out dir>`, `GENMAI_MODEL_DIR=<out dir> swift test --filter
-  GenmaiAITests`), upload `model-coreml.zip` next to config.json, tokenizer.json and model.safetensors, and tag.
-- `genmai-cli`: `install`, `convert`, `eval [--incremental] [--every-key] [--draft] [--no-kv-reuse]` (per-item latency
-  and the process footprint), `compare`, `session-eval` (below); `--model DIR` and `--units ane|cpu|gpu|all` pick the
-  model and Core ML's compute units. `propose`: see "Dictionary in the AI conversion".
-
-### Core ML decoder (Neural Engine)
-
-`GenmaiCoreMLModel` does the model calls in `genBatch` and `logProbs`; `gen` /
-`extend` / `convert` / `score`, the drafts (`GenmaiDraftStore`: verification `accept`, only single-context searches
-store a draft), max_new, truncation and the result lists (`GenmaiSearch`) are shared code. Compared with the MLX
-decoder it replaced (genmai-90M, M4 Pro): top-1 identical 101/101 daily, 199/200 AJIMEE, 27/28 hard (n-best lists
-64–82 % identical: fp16).
-
-- Model directory: `genmai.mlpackage` (or compiled `genmai.mlmodelc`; `genmai_0` / `genmai_1` with chunks),
-  `genmai_coreml.json` (format `genmai-coreml-1`; static shapes: prompt slots P, output steps S, rows B, prefill chunk
-  C; optional `chunks`), tokenizer.json, config.json. A multifunction package, functions `prefill` (C prompt tokens at
-  a slot offset; log-probs after each) and `decode` (B rows, one token each), sharing one `MLState`: prompt KV (P
-  slots, the last prompt; a new prompt prefills from its first differing token) and output KV (S × B slots, row r's
-  step-t token at t·B + r; rows attend to their ancestors through a mask, so beam reordering copies nothing). The
-  decode step writes its output slots by a blend (`state * keep + onehot @ k`): a dynamic slice update of a state runs
-  on the CPU and splits the ANE graph (6.8 vs 3.3 ms per step). Every function must use every state (prefill reads
-  the output states × 0), or conversion fails. Drafts are prefilled after the prompt; the accepted tokens' KV stays in
-  the prompt slots. `logProbs` (scoring a given output) prefills the prompt + the text and reads the rows.
-- **Chunks:** a package with the weights of more than ~12 layers of genmai-310M (≥ ~200 MB) fails to load on the
-  Neural Engine, with a misleading error ("`functionName` must be nil unless the model type is ML Program"; the same
-  package loads on the CPU). Not the number or size of states (merged K/V states, smaller P / S: same failure), and
-  splitting the functions inside one package does not help. genmai-310M is therefore split into `chunks` = 2
-  packages `genmai_0` / `genmai_1` (layers 0–11 / 12–23), each with `prefill` / `decode` for its layers and its own
-  state; chunk 0 takes the tokens, chunk 1 the `hidden` output (fp16), the last returns the log-probs.
-- **fp16 range:** genmai-310M's residual stream reaches ~81k and one head of layer 1 has attention logits up to
-  ~500k (an attention sink), beyond fp16 (65504): NaN. The converter reparametrizes exactly: `--residual-scale 0.25`
-  (embeddings and attention / MLP output projections × 0.25, layer norm eps × 1/16; layer norms are scale-invariant,
-  the head keeps the unscaled embeddings) and `--score-scale 256` (logits computed / 256 via the query weights, row
-  max subtracted, × 256 before the softmax). **Layer norms** divide their input by its maximum magnitude first
-  (`LayerNorm` in the converter; eps / max²): an attention sink puts ~5000 (genmai-90M) / ~20k (genmai-310M, scaled)
-  at the first token, and macOS 26's Core ML computes a `layer_norm` op's variance in fp16 (the square overflows:
-  garbage on the CPU and the ANE; macOS 27 was fine). Models v1.0.0 have the plain op.
-- The B rows hold one search, so `genBatch` searches its contexts one after another. `extend` passes a
-  `GenmaiSearchBound` (hypothesis texts / scores, beams): a search stops once all its rows are below the `beams`-th best
-  distinct text found so far, which does not change the result (log-probs only decrease). Drafts with several contexts
-  are verified for all first (the accepted prefix is the minimum), then the searches run.
-- The packages are made by `Tools/coreml/genmai_coreml.py <HF dir> <out dir> [--chunks N] [--residual-scale R]
-  [--score-scale C]` (coremltools 9, torch GPT-2 with per-layer `(H, slots, D)` fp16 states, int8 per-channel linear
-  weights, iOS 18 target; pinned versions in `Tools/coreml/requirements.txt`); genmai-90M without options,
-  genmai-310M with `--chunks 2 --residual-scale 0.25 --score-scale 256`; it also writes `model-coreml.zip`
-  (`genmai_coreml.json` + the packages). P = 256, S = 64, B = 5, C = 32. genmai-90M: 82 MB archive, decode 4 ms per
-  step on the ANE, footprint 46–90 MB, first load compiles for the ANE (~18 s, cached by the system). genmai-310M:
-  283 MB archive, footprint 80–140 MB, first load ~22 s; plain conversion daily median 113 ms; conversion key with
-  every-key speculation + drafts (`eval --incremental --every-key --draft`) median 30 / 39 ms, p90 102 / 156 ms
-  (daily / AJIMEE; the MLX decoder: 19 / 21, 51 / 90 ms); `eval` top-1 daily 94.1 / AJIMEE 93.0 / hard 78.6 %. The same
-  package gave garbage on `.cpuAndGPU` (unexplained); ANE and CPU are correct.
-- Tests: `GenmaiSearchTests` (shared helpers), `GenmaiConverterTests` / `GenmaiCoreMLModelTests` (need a Core ML
-  model in `$GENMAI_MODEL_DIR` or the IME's model directory).
+- `AIDictionaryScorer` searches system, suffix, user and learned words, literal forms and spoken numbers.
+  It retains 24 partial paths per position and nine incoming paths per left ID, then 32 distinct surfaces.
+- `GenmaiCoreMLModel` packs context, surface and reading into 16, 32 or 64 token slots.
+  `LexicalTable` adds learned co-occurrence and spelling features. The second pass re-scores
+  six candidates using the views selected by the checkpoint. Each function accepts 32 rows.
+- `GenmaiConverter` splits long readings into chunks of at most 19 Unicode scalars and caches
+  previous results. Dictionary reloads and commits invalidate these caches.
 
 ### AI conversion in the IME
 
@@ -209,21 +138,9 @@ unchanged; the hook only forwards). GenmaiCore and GenmaiSession contain no AI c
   keys until completion and sends them in order. Other converter requests first flush the queue.
   In-process clients use `hook.sendKey(_:via:)`.
 - **Background conversion (`GenmaiAugmenter`)** runs the full conversion once per composition.
-  With dictionary support and a sentence verification model, chunk decoding runs only on fallback.
-  Other models pre-convert finished chunks while typing. Suggestions and SPACE share the same task and result. A new
-  composition cancels superseded work. There is no delayed second pass.
+  Suggestions and SPACE share the same task and result. A new composition cancels superseded work.
   Results are cached (8). The reading is the preedit without pending romaji letters (full-width in the default
   preedit form: かいｓ → かい); a pending ｎ counts as ん, like the engine's conversion query.
-- **Decoding speed-ups (`GenmaiCoreMLModel`):** *prompt KV reuse* — the KV of the last prompt stays in the prompt
-  slots and a new prompt prefills from its first differing token, so only the new kana are prefilled.
-  Sentence verification can use spare slots in the same tree to predict the next correction from a previous
-  reading. The new prompt is evaluated in full. A second call is skipped only if the independently computed
-  correction matches that branch token for token and uses the same tree width. Beam fallback can reuse the
-  first log-probability row for an identical prompt on the same tree. Neither cache publishes a suggestion.
-  The separate decoder draft-and-verify option is available for experiments only.
-  `warmup` runs one conversion at load time.
-- **Memory:** the model's packages are memory-mapped by Core ML; the IME's footprint grows by about 90 MB (small) /
-  150 MB (medium) at most while converting. Turning AI conversion off releases the converter.
 - **Readings and forms:** the model gets the conversion key in the *preedit* character form ("？", "（", as in its
   training data); its output gets the *conversion* character form (`CharacterFormManager`).
 - **Merging (`AIConversionMerger`, `AIConversionAligner`):** if the AI top-1 differs from the engine's top, the AI
@@ -258,77 +175,22 @@ unchanged; the hook only forwards). GenmaiCore and GenmaiSession contain no AI c
   activation, RESET_CONTEXT or an empty preceding text. The model tends to copy the context: a wrong conversion
   committed earlier in the same field can be repeated.
 - **Settings:** `<profile>/ai_conversion.json` (`AIConversionSettings`: `enabled`, `candidates`,
-  `model_directory`, `reading_check`, `dictionary_weight`, `dictionary_proposal_weight`, `debug_log`),
-  edited in the settings tab "AI" and re-read on the reload notification. `model_directory`, `reading_check`, the
-  dictionary weights and `debug_log` have no UI (development / diagnosis);
+  `model_directory`, `reading_check`, `debug_log`),
+  edited in the settings tab "AI" and re-read on the reload notification. `model_directory`, `reading_check` and `debug_log` have no UI (development / diagnosis);
   the model folder is managed by the installer, so the AI tab shows only which model and release is installed.
 - **Debug log (opt-in):** `"debug_log": true` appends one line per AI event to `<profile>/ai_debug.log` (rotated at
   8 MB): source (`ready` / `awaited` / `timeout` / `error` / `suggestion`), reading, last 40 characters of
   context, latency, n-best and what was shown. **It contains the typed text**; turn it off after diagnosing.
-- **Evaluation:** `genmai-cli session-eval [--timeout-ms N] [--settle none|chunks|idle] [--typing-ms N[,N]]
+- **Evaluation:** `genmai-cli session-eval [--timeout-ms N] [--settle none|idle] [--typing-ms N[,N]]
   [--space-delay-ms N] [--trace] [--errors] [--profile-copy DIR] [--debug-log] [--no-reading-check] [--out-dir D]
   <set.json>...` types each reading through `SessionHandlerBackend` with and without the hook (real-time typing with `--typing-ms`),
   presses the conversion key and reports accuracy, latency, where the result came from and the model's busy time
   per keystroke. `--trace` prints the suggestions per key including refreshes; `--profile-copy` runs on a copy of a
-  user profile (never written). Results (genmai-310M 0.1.0 on the former MLX decoder, with the reading check, M4 Pro,
-  120 ms per kana; "now" = key right after the last kana, "+1" = one interval later):
-
-  | daily (101) / AJIMEE (200) | strict top-1 | key median / p90 | ready at key | timeouts |
-  |---|---|---|---|---|
-  | engine alone | 73 / 103 | 3 / 6 · 7 / 27 ms | | |
-  | AI, now | 93 / 188 | 45 / 86 · 64 / 137 ms | 0 / 0 % | 0 / 1 |
-  | AI, +1 | 93 / 188 | 11 / 16 · 19 / 57 ms | 100 / 90 % | 0 / 0 |
-
-  The reading check drops 19–37 % of the AI candidates in these runs
-  (speculative n-best lists of partial readings included), never a correct one; with `--settle chunks`
-  (AJIMEE / daily / hard) it changes top-1 by 187 / 94 / 20 vs. 186 / 94 / 20 without it, at the same key latency.
-
-- **Dictionary in the AI conversion (`AIDictionaryScorer`, setting `dictionary_weight`, default 0.2, no UI):** the
-  model invents spellings for proper nouns it does not know (日下部町 → 草壁町, 西神吉 → 西換気) and used to override
-  Mozc's correct ones (proper nouns of the Mozc dictionary: Mozc alone 96/110, with AI 58/110). The scorer computes
-  the cost of the cheapest path through Mozc's lattice that produces exactly a text (system dictionary tokens +
-  connection costs; uncovered kana / symbols 3000 each; nil if a kanji has no token). (1) `rerank` (in
-  `GenmaiAugmenter.Core.convert`, before results are cached): among the AI candidates that differ from the top only
-  in kanji (same `kanaSkeleton`: 晩ご飯 / 晩ごはん is style, left to the model), the best of model log-prob −
-  weight × cost / 500 becomes the top. (2) **Proposals** (`dictionary_proposal_weight`, default 1.0): the model writes
-  names it does not know in kana or with other kanji, and then the right spelling is not among its candidates at all.
-  `AIDictionaryScorer.propose` takes the cheapest path through the lattice of the reading (`bestPath`: Mozc's
-  conversion without rewriters, system + **user dictionary** + **learned words**; uncovered characters cost 10000
-  there, with 3000 a run of kana beat 西神吉) and, if it has a proper noun with kanji or a user's word the AI's top
-  lacks, proposes
-  its text and the top with the word put in for the part that reads as it (the cheapest reading of the top through
-  the dictionary gives the reading ↔ text positions; アザミヒラ → 莇平, 西換気 → 西神吉, the rest of the top stays; by
-  its kana if the dictionary cannot read the top). `GenmaiAugmenter.advise` (shared with `genmai-cli propose`) scores
-  the proposals with the model (`GenmaiCoreMLModel.score`: log-probs of the text + EOS after the prompt in one
-  sequence) and `rerank` holds a second round: its first-round winner against the proposals (AI candidates equal to
-  one count as proposals), whatever their kana, with the proposal weight. For a reading of one chunk the proposals'
-  scores equal the beam search's; for a longer one (the candidates' scores are sums over chunks) the first round runs
-  alone and its winner is scored again in one sequence with the proposals (nil if the reading and text exceed the
-  prompt slots: no second round). The scorer's cost cache is cleared on engine reloads (user dictionary edits).
-  **Learned words** (`AILearnedWords`): the entries of Mozc's prediction history (`UserHistoryStorage`, thread-safe)
-  with a kanji and a 2–12-character reading, copied into a reading → surfaces map (general noun id, cost 5000) at most
-  every 30 s, after every commit (`AugmentingConverter.finishConversion` → `didFinishConversion`) and after clearing
-  the history; they follow Mozc's learning rules (nothing in incognito / password fields, cleared with the history).
-  A name the user converted once is thus proposed from the next conversion on; their generation is part of the cost
-  cache key. (3) the merger keeps Mozc's text for a group of segments whose top is a proper noun
-  (`PosMatcher.isUniqueNoun`) when the AI wrote its reading in kana where Mozc has kanji, or differs only in kanji and
-  costs ≥ 2000 more (or is unreachable) (`keptDictionaryWords` in the debug log). A better dictionary thus improves
-  the AI conversion. `genmai-cli propose [--data FILE] [--weight W] [--proposal-weights W,...] <reading | set.json>...`
-  shows the candidates, proposals, costs and scores of a reading, or the accuracy per proposal weight on a set
-  (one-shot conversions, genmai-90M Core ML, extended data: proper nouns 220 / 110 sets 72 / 64 without proposals,
-  110 / 81 at 1.0, 120 / 83 at 2.0; daily 94, AJIMEE 177, hard 22 up to 1.0, AJIMEE 176 from 1.5; the same sentences
-  after a 26-kana prefix with 、 (two chunks): 79 / 61 without proposals, 110 / 77 with them); `session-eval
-  --dictionary-weight W --proposal-weight W` (defaults 0.2 / 1.0, settle chunks, genmai-90M Core ML, extended data:
-  proper nouns 126 / 220 and 89 / 110 (without proposals 92 / 76, Mozc alone 134 / 96), daily 94, AJIMEE 176, hard 20,
-  the same as without them; conversion key unchanged). Proper-noun eval sets (template sentences) live outside the
-  repo.
-- **Known model weaknesses:** readings that repeat one sound (きしゃのきしゃがきしゃできしゃした,
-  にわにはにわにわとりがいる) map every occurrence to the same word or drop part of the reading; fine homophone
-  distinctions and rare proper nouns.
+  user profile (never written). Use `--settle idle` for accuracy checks.
 - Tests: GenmaiClientTests (aligner, merger, settings, reading check, dictionary scorer, model installation, the hook in the real
   session layer with `FakeAugmenter`), GenmaiGUITests (AI tab, model installation with a fake installer),
   GenmaiMacTests (key queue, suggestion refresh), GenmaiRendererTests (`CandidatePlacement`), GenmaiAITests
-  (tokenizer, decoding, KV reuse / draft vs. plain), GenmaiAIClientTests (model-backed speculation).
+  (input packing, lexical keys and length limits), GenmaiAIClientTests (model-backed speculation).
 
 ## iOS (not in Mozc, except ios/ios_engine)
 
@@ -370,7 +232,7 @@ the app executables and the uninstaller are not built for iOS. **Every change mu
 - **Data:** the optimized data set (`Data/genmai_optimized.data`, fetched and copied to `build/ios/genmai.data` by
   `Tools/make_ios_project.sh`, with credits_en.html + SudachiDict's notice) is bundled in the app; the extension
   finds it in the containing app (`OssDataManager.bundleDataPath`, `*.appex` → `../../`).
-- **AI conversion:** the same Core ML decoder and hook as on macOS. The app's settings screen "AI conversion"
+- **AI conversion:** the same Core ML ranker and hook as on macOS. The app's settings screen "AI conversion"
   (`AISettingsView`: `ConfigDialogModel` + `AIStrings`, like the macOS AI tab) downloads the models into
   `<profile>/models` of the app group (`ZipArchive` extracts the archive; no `ditto` on iOS); the keyboard builds
   `AIConversionHook.makeGenmai` for its `IosEngine` and needs Full Access to read them. Left context:
@@ -378,7 +240,7 @@ the app executables and the uninstaller are not built for iOS. **Every change mu
   for the AI result on the conversion key (`conversionWait`, keys typed meanwhile queued) and refreshes the
   suggestion when a result arrives later (`SessionHandlerBackend.refreshSuggestion`: MOVE_CURSOR, as
   `aiSuggestionUpdate` on macOS, with the composer restored so the last kana keeps toggling). Default model on iOS: small (`AIModelSize.default`). Keyboard extensions have a
-  memory limit (not enforced in the simulator; genmai-90M adds up to ~90 MB on the Mac): check on a device.
+  memory limit on a device. The simulator does not enforce it.
 - **Xcode project:** `iOS/project.yml` → `Tools/make_ios_project.sh` (XcodeGen; `iOS/Genmai.xcodeproj` is
   git-ignored). Both targets are thin (`@main` app, `KeyboardViewController: GenmaiKeyboardViewController`).
   Device signing: `DEVELOPMENT_TEAM` in `iOS/Local.xcconfig` (git-ignored).

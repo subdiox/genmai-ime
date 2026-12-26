@@ -52,7 +52,7 @@ private final class PendingSuggestion: ConversionAugmenter {
   func readyResult(reading: String, context: String, maxResults: Int) -> [String]? { nil }
   func resultUpdate(reading: String, context: String) -> Task<Bool, Never>? { update }
   func resultInfo(reading: String, context: String) -> AIResultInfo? { nil }
-  func setDictionaryAdvice(_ advice: AIDictionaryAdvice?) {}
+  func setDictionary(_ advice: AIDictionaryLoad?) {}
 }
 
 @MainActor

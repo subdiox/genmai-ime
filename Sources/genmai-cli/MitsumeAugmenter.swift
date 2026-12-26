@@ -11,7 +11,7 @@ final class MitsumeAugmenter: ConversionAugmenter {
   private let cache = Mutex<([String], [String])?>(nil)
   private let queue = DispatchQueue(label: "genmai.mitsume")
 
-  private let advice = Mutex<AIDictionaryAdvice?>(nil)
+  private let advice = Mutex<AIDictionaryLoad?>(nil)
   private let preferDictionary: Bool
 
   init(worker: String, model: String, preferDictionary: Bool) throws {
@@ -38,7 +38,7 @@ final class MitsumeAugmenter: ConversionAugmenter {
 
   var status: AIConversionStatus { process.isRunning ? .ready : .failed("Worker exited") }
   func configure(_ settings: AIConversionSettings) {}
-  func setDictionaryAdvice(_ advice: AIDictionaryAdvice?) {
+  func setDictionary(_ advice: AIDictionaryLoad?) {
     self.advice.withLock { $0 = advice }
   }
   func resultInfo(reading: String, context: String) -> AIResultInfo? { nil }
@@ -64,14 +64,15 @@ final class MitsumeAugmenter: ConversionAugmenter {
   func convert(reading: String, context: String, maxResults: Int) async throws -> [String] {
     try Task.checkCancellation()
     let key = [context, reading]
+    let scorer = await advice.withLock { $0 }?.value
     let texts: [String] = try await withCheckedThrowingContinuation { continuation in
       queue.async { [self] in
         continuation.resume(
           with: Result {
             try input.fileHandleForWriting.write(contentsOf: JSONEncoder().encode(key) + Data([10]))
             let texts = try response()
-            if preferDictionary, let top = texts.first, let scorer = advice.withLock({ $0 }),
-              let preferred = scorer.preferredSpelling(reading, top, context)
+            if preferDictionary, let top = texts.first, let scorer,
+              let preferred = scorer.preferredSpelling(reading: reading, over: top, context: context)
             {
               return [preferred] + texts.filter { $0 != preferred }
             }

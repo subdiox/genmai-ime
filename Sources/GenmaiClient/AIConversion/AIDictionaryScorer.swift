@@ -1,27 +1,11 @@
-// Scores AI candidates with Mozc's dictionary and connection costs (not part of Mozc).
-//
-// The genmai model does not know rare proper nouns and invents a plausible spelling (西神吉 → 西換気, 日下部町 →
-// 草壁町), often with the right one further down its n-best list. Mozc's dictionary knows them: a word it has for the
-// whole reading is one cheap token, an invented spelling needs several words or none. `cost(_:reading:)` is the
-// cost of the cheapest path through Mozc's lattice that produces exactly the text (system dictionary tokens +
-// connection costs, like the converter's Viterbi search but constrained to the text); `rerank` adds it to the
-// model's score to choose among candidates that differ only in kanji, so that a better dictionary also improves the
-// AI conversion.
-//
-// Characters no dictionary token covers are read as themselves (kana, symbols) or as a wildcard (digits, Latin), at
-// `unknownCost` per character; a kanji without a token makes the text unreachable (nil).
-//
-// The model often writes a proper noun it does not know in kana (莇平 → アザミヒラ) or with other kanji, and then the
-// right spelling is not among its candidates at all. `propose` offers the dictionary's: the cheapest path through
-// the lattice (`bestPath`, Mozc's conversion without its rewriters) and the AI's top with the path's proper nouns
-// put in for their kana; the augmenter scores them with the model and `rerank` weighs them like the AI's candidates.
-
+// Dictionary paths for the v2 ranker, candidate merging and offline comparisons.
 import Foundation
 import GenmaiBase
 import GenmaiCore
 import Synchronization
 
 public final class AIDictionaryScorer: Sendable {
+  private let suffixDictionary: SuffixDictionary
   private let systemDictionary: SystemDictionary
   /// The user's words (the user dictionary, the words learned from commits): looked up with the system dictionary,
   /// and proposed like proper nouns.
@@ -36,12 +20,12 @@ public final class AIDictionaryScorer: Sendable {
   /// The cost of a character without a dictionary token in `bestPath`: so high that the path takes dictionary words
   /// wherever they cover the reading (with `unknownCost` a run of kana as themselves beat 西神吉 for にしかんき).
   static let pathGapCost = 10000
-  /// Mozc costs are -500 × ln(probability).
-  public static let costPerNat = 500.0
 
   public init(
     dataManager: DataManager, userDictionary: (any DictionaryInterface)? = nil, learnedWords: AILearnedWords? = nil
   ) throws {
+    let suffix = dataManager.getSuffixDictionaryData()
+    suffixDictionary = SuffixDictionary(suffix.keyArray, suffix.valueArray, suffix.tokenArray)
     systemDictionary = try SystemDictionary.Builder(image: dataManager.getSystemDictionaryData()).build()
     self.userDictionary = userDictionary
     self.learnedWords = learnedWords
@@ -56,7 +40,7 @@ public final class AIDictionaryScorer: Sendable {
     if let cached = results.withLock({ $0[cacheKey] }) {
       return cached
     }
-    let c = compute(Array(text), reading: Array(reading))?.cost
+    let c = compute(Array(text), reading: Array(reading))
     results.withLock { r in
       if r.count >= Self.maxCachedResults {
         r.removeAll(keepingCapacity: true)
@@ -66,88 +50,79 @@ public final class AIDictionaryScorer: Sendable {
     return c
   }
 
-  /// `texts` (best first, `scores`: the model's log-probs) with the top replaced by the best candidate by model score
-  /// + weight × (-cost / 500), in two rounds:
-  /// 1. among the texts that spell the kana and symbols of the top the same way, with `weight` (they differ only in
-  ///    kanji: 西換気 / 西神吉, not 晩ご飯 / 晩ごはん, whose choice is a matter of style the model knows better);
-  /// 2. that one against the texts of `proposals` (`propose`'s, scored by the model), whatever their kana, with
-  ///    `proposalWeight` (default `weight`).
-  /// A text Mozc cannot produce (a kanji reading missing from the dictionary, rendaku: 試合 = じあい) counts as the
-  /// cheapest producible one of its round, i.e. the dictionary has no say. The other texts keep their order.
-  public func rerank(
-    _ texts: [String], scores: [Double], reading: String, weight: Double, proposals: [String] = [],
-    proposalWeight: Double? = nil
-  ) -> [String] {
-    guard texts.count > 1, texts.count == scores.count, let top = texts.first else { return texts }
-    let skeleton = Self.kanaSkeleton(top)
-    var best = choose(
-      texts.indices.filter { $0 == 0 || Self.kanaSkeleton(texts[$0]) == skeleton }, texts, scores, reading, weight)
-    let proposed = texts.indices.filter { $0 != best && proposals.contains(texts[$0]) }
-    if !proposed.isEmpty {
-      best = choose([best] + proposed, texts, scores, reading, proposalWeight ?? weight)
+  /// Same lattice pruning as Genmai v2's Nbest. Preserve different right
+  /// POS IDs for the same spelling until the end-of-sentence transition.
+  public func candidates(_ reading: String) -> [(text: String, cost: Int)] {
+    struct Path: Hashable {
+      let rid: UInt16
+      let text: String
     }
-    guard best != 0 else { return texts }
-    return [texts[best]] + texts.enumerated().filter { $0.offset != best }.map(\.element)
-  }
-
-  /// The index among `indices` (the first: the incumbent) of the best model score + weight × (-cost / 500).
-  private func choose(_ indices: [Int], _ texts: [String], _ scores: [Double], _ reading: String, _ weight: Double)
-    -> Int
-  {
-    guard weight > 0, indices.count > 1 else { return indices[0] }
-    let costs = indices.map { cost(texts[$0], reading: reading) }
-    guard let cheapest = costs.compactMap({ $0 }).min() else { return indices[0] }
-    var best = indices[0]
-    var bestScore = -Double.infinity
-    for (k, i) in indices.enumerated() {
-      let combined = scores[i] - weight * Double(costs[k] ?? cheapest) / Self.costPerNat
-      if combined > bestScore {
-        bestScore = combined
-        best = i
-      }
-    }
-    return best
-  }
-
-  /// Texts for the model to score besides its own candidates `texts` (best first) for `reading` (hiragana): when the
-  /// cheapest path through the dictionary has a proper noun with kanji or a user dictionary word the AI's top lacks,
-  /// that path's text and the top with those words put in for the part of it that reads as theirs (アザミヒラ → 莇平,
-  /// 西換気 → 西神吉; found by the cheapest reading of the top through the dictionary, or by the kana of the word if
-  /// the dictionary cannot read the top). They may be among `texts` (the model may
-  /// have the dictionary's text further down its list).
-  public func propose(reading: String, texts: [String]) -> [String] {
-    guard let top = texts.first, let path = bestPath(reading) else { return [] }
-    let nouns = path.properNouns.filter {
-      ($0.user || $0.surface.contains(where: AIReadingChecker.isKanji)) && !top.contains($0.surface)
-    }
-    guard !nouns.isEmpty else { return [] }
-    var substituted = top
-    if let boundaries = compute(Array(top), reading: Array(reading))?.boundaries {
-      // text position at each reading position where a token of the top's cheapest reading starts or ends
-      var textAt: [Int: Int] = [:]
-      for b in boundaries { textAt[b.reading] = b.text }
-      var chars = Array(top)
-      for n in nouns.sorted(by: { $0.start > $1.start }) {
-        guard let from = textAt[n.start], let to = textAt[n.start + n.key.count], from <= to else { continue }
-        chars.replaceSubrange(from..<to, with: Array(n.surface))
-      }
-      substituted = String(chars)
-    } else {
-      for n in nouns {
-        for kana in [Japanese.hiraganaToKatakana(n.key), n.key] where substituted.contains(kana) {
-          substituted = substituted.replacing(kana, with: n.surface)
+    let chars = Array(reading)
+    guard !chars.isEmpty, chars.count <= 19 else { return [] }
+    var table = Array(repeating: [Path: Int](), count: chars.count + 1)
+    table[0][Path(rid: 0, text: "")] = 0
+    for i in chars.indices {
+      if Task.isCancelled { return [] }
+      let previous = table[i].sorted {
+        ($0.value, $0.key.rid, $0.key.text) < ($1.value, $1.key.rid, $1.key.text)
+      }.prefix(24)
+      var incoming: [UInt16: [(Int, String)]] = [:]
+      func edge(_ length: Int, _ text: String, _ lid: UInt16, _ rid: UInt16, _ cost: Int) {
+        guard length > 0, i + length <= chars.count, !text.isEmpty, !text.contains("\n") else { return }
+        if incoming[lid] == nil {
+          let paths = previous.map { path, cost in
+            (cost + connector.getTransitionCost(path.rid, lid), path.text)
+          }
+          incoming[lid] = Array(paths.sorted { $0 < $1 }.prefix(9))
+        }
+        for (base, prefix) in incoming[lid] ?? [] {
+          let path = Path(rid: rid, text: prefix + text)
+          if base + cost < table[i + length][path, default: Int.max] { table[i + length][path] = base + cost }
         }
       }
+      let rest = String(chars[i...])
+      var words = lookupPrefix(rest)
+      for length in 1...(chars.count - i) {
+        let key = String(rest.prefix(length))
+        let collector = Collector(user: false, exact: key)
+        suffixDictionary.lookupPredictive(key, callback: collector)
+        words += collector.words
+      }
+      for word in words {
+        edge(word.keyLength, String(word.value), word.lid, word.rid, word.cost)
+      }
+      let literal = String(chars[i])
+      var forms: Set<String> = [literal, Japanese.hiraganaToKatakana(literal)]
+      let normalized = literal.precomposedStringWithCompatibilityMapping
+      if normalized.unicodeScalars.count == 1 { forms.insert(normalized) }
+      for form in forms {
+        if let c = form.unicodeScalars.first, (33...126).contains(c.value), let wide = Unicode.Scalar(c.value + 0xfee0)
+        {
+          forms.insert(String(wide))
+        }
+        if form == " " { forms.insert("　") }
+      }
+      let noun = posMatcher.getGeneralNounId()
+      for form in forms { edge(1, form, noun, noun, 7000) }
+      let number = posMatcher.getNumberId()
+      SpokenNumbers.enumerate(rest) { length, digits in
+        let cost = 800 + 1650 * length
+        edge(length, digits, number, number, cost)
+        edge(
+          length, String(digits.compactMap { $0.wholeNumberValue.map { Array("０１２３４５６７８９")[$0] } }), number, number,
+          cost)
+      }
     }
-    var out: [String] = []
-    for t in [path.text, substituted] where t != top && !out.contains(t) {
-      out.append(t)
+    var best: [String: Int] = [:]
+    for (path, cost) in table[chars.count] {
+      let total = cost + connector.getTransitionCost(path.rid, 0)
+      best[path.text] = min(best[path.text] ?? Int.max, total)
     }
-    return out
+    return best.sorted { ($0.value, $0.key) < ($1.value, $1.key) }.prefix(32).map { ($0.key, $0.value) }
   }
 
   public typealias DictionaryPath = (
-    text: String, properNouns: [(surface: String, key: String, start: Int, user: Bool)]
+    text: String, boundaries: [Int], properNouns: [(surface: String, key: String, start: Int, user: Bool)]
   )
 
   private struct PathCache {
@@ -156,7 +131,15 @@ public final class AIDictionaryScorer: Sendable {
   }
   private let lastPath = Mutex(PathCache())
 
-  /// Drafting, proper noun hints and the final proposals share one query.
+  /// Word ends in Unicode scalar offsets, for splitting a long composition.
+  public func boundaries(_ reading: String) -> [Int] {
+    guard let path = bestPath(reading) else { return [] }
+    var offsets = [0]
+    for character in reading { offsets.append((offsets.last ?? 0) + character.unicodeScalars.count) }
+    return path.boundaries.map { offsets[$0] }
+  }
+
+  /// Word boundaries and the offline spelling rules share one query.
   /// Never publish a path computed across an invalidation.
   public func bestPath(_ reading: String) -> DictionaryPath? {
     let generation = learnedWords?.generation ?? 0
@@ -188,6 +171,7 @@ public final class AIDictionaryScorer: Sendable {
     var best = [[UInt16: (cost: Int, back: Back?)]](repeating: [:], count: m + 1)
     best[0] = [0: (0, nil)]
     for j in 0..<m {
+      if Task.isCancelled { return nil }
       let states = best[j]
       guard !states.isEmpty else { continue }
       let words = lookupPrefix(String(r[j...]))
@@ -240,7 +224,7 @@ public final class AIDictionaryScorer: Sendable {
     }
     pieces.reverse()
     return (
-      pieces.map(\.value).joined(),
+      pieces.map(\.value).joined(), pieces.map { $0.from + $0.key.count },
       pieces.filter(\.properNoun).map { (surface: $0.value, key: $0.key, start: $0.from, user: $0.user) }
     )
   }
@@ -377,40 +361,6 @@ public final class AIDictionaryScorer: Sendable {
     return path.text
   }
 
-  /// Outgoing dictionary edges at each reading position. Kana and literal input
-  /// remain available even when no word covers a position.
-  public func lattice(_ reading: String) -> [[(end: Int, text: String)]] {
-    let chars = Array(reading)
-    return chars.indices.map { i in
-      var edges: [(end: Int, text: String)] = []
-      let literal = String(chars[i])
-      edges.append((i + 1, literal))
-      let kana = Japanese.hiraganaToKatakana(literal)
-      if kana != literal { edges.append((i + 1, kana)) }
-      for word in lookupPrefix(String(chars[i...])) where word.keyLength > 0 && i + word.keyLength <= chars.count {
-        let text = String(word.value)
-        if !text.isEmpty && !text.contains("\n") { edges.append((i + word.keyLength, text)) }
-      }
-      // Add attested compound readings after a possible first member.
-      // Do not revive entries removed by a dictionary update.
-      if i > 0 && chars[i - 1].isLetter && Rendaku.initials.contains(chars[i]) {
-        for end in (i + 1)...min(chars.count, i + Rendaku.longest) {
-          let key = String(chars[i..<end])
-          guard let forms = Rendaku.words[key] else { continue }
-          let plain =
-            String(String(chars[i]).decomposedStringWithCanonicalMapping.unicodeScalars.prefix(1)) + key.dropFirst()
-          let entries = lookupPrefix(plain)
-          for form in forms where !edges.contains(where: { $0.end == end && $0.text == form }) {
-            if entries.contains(where: { $0.keyLength == end - i && String($0.value) == form }) {
-              edges.append((end, form))
-            }
-          }
-        }
-      }
-      return edges
-    }
-  }
-
   /// The text without its kanji ("西換気に行って" → "に って" without the space).
   static func kanaSkeleton(_ text: String) -> String {
     String(text.filter { !AIReadingChecker.isKanji($0) })
@@ -450,12 +400,20 @@ public final class AIDictionaryScorer: Sendable {
   private final class Collector: DictionaryCallback {
     let user: Bool
     var words: [Word] = []
-    init(user: Bool) { self.user = user }
-    func onKey(_ key: String) -> DictionaryCallbackResult { .traverseContinue }
+    let exact: String?
+    init(user: Bool, exact: String? = nil) {
+      self.user = user
+      self.exact = exact
+    }
+    func onKey(_ key: String) -> DictionaryCallbackResult {
+      if let exact, exact != key { return .traverseDone }
+      return .traverseContinue
+    }
     func onActualKey(_ key: String, _ actualKey: String, _ numExpanded: Int) -> DictionaryCallbackResult {
       .traverseContinue
     }
     func onToken(_ key: String, _ expandedKey: String, _ token: Token) -> DictionaryCallbackResult {
+      guard token.attributes & Token.Attribute.spellingCorrection == 0 else { return .traverseContinue }
       words.append(
         Word(
           keyLength: token.key.count, value: Array(token.value), lid: token.lid, rid: token.rid, cost: token.cost,
@@ -465,22 +423,13 @@ public final class AIDictionaryScorer: Sendable {
     func isKanaModifierInsensitiveConversion() -> Bool { false }
   }
 
-  /// The cheapest reading of the text `t` as the reading `r`: its cost and the (text, reading) positions where its
-  /// tokens start and end; nil if the dictionary cannot produce the text.
-  private func compute(_ t: [Character], reading r: [Character]) -> (
-    cost: Int, boundaries: [(text: Int, reading: Int)]
-  )? {
+  /// Cost of producing exactly this surface, used when merging proper names.
+  private func compute(_ t: [Character], reading r: [Character]) -> Int? {
     let n = t.count
     let m = r.count
     guard n > 0, m > 0 else { return nil }
-    struct State {
-      var cost: Int
-      /// the previous (index into `best`, right id)
-      var back: (k: Int, rid: UInt16)?
-    }
-    // best[i * (m + 1) + j]: right id of the last token → state, for text[..<i] read as reading[..<j]
-    var best = [[UInt16: State]](repeating: [:], count: (n + 1) * (m + 1))
-    best[0] = [0: State(cost: 0, back: nil)]
+    var best = [[UInt16: Int]](repeating: [:], count: (n + 1) * (m + 1))
+    best[0] = [0: 0]
     var words: [Int: [Word]] = [:]
     func wordsAt(_ j: Int) -> [Word] {
       if let w = words[j] { return w }
@@ -488,10 +437,10 @@ public final class AIDictionaryScorer: Sendable {
       words[j] = found
       return found
     }
-    func relax(_ i: Int, _ j: Int, _ rid: UInt16, _ cost: Int, _ back: (k: Int, rid: UInt16)) {
+    func relax(_ i: Int, _ j: Int, _ rid: UInt16, _ cost: Int) {
       let k = i * (m + 1) + j
-      if let old = best[k][rid], old.cost <= cost { return }
-      best[k][rid] = State(cost: cost, back: back)
+      if let old = best[k][rid], old <= cost { return }
+      best[k][rid] = cost
     }
     for i in 0..<n {
       for j in 0..<m {
@@ -504,34 +453,22 @@ public final class AIDictionaryScorer: Sendable {
         {
           for (rid, c) in states {
             relax(
-              i + w.value.count, j + w.keyLength, w.rid, c.cost + connector.getTransitionCost(rid, w.lid) + w.cost,
-              (k, rid))
+              i + w.value.count, j + w.keyLength, w.rid, c + connector.getTransitionCost(rid, w.lid) + w.cost)
           }
         }
         // a character read as itself (katakana as hiragana); digits / Latin runs as 1...8 reading characters
         let ch = t[i]
         if Self.hiragana(ch) == r[j] {
-          for (rid, c) in states { relax(i + 1, j + 1, rid, c.cost + Self.unknownCost, (k, rid)) }
+          for (rid, c) in states { relax(i + 1, j + 1, rid, c + Self.unknownCost) }
         } else if ch.isNumber || (ch.isLetter && ch.isASCII) {
           for l in 1...8 where j + l <= m {
-            for (rid, c) in states { relax(i + 1, j + l, rid, c.cost + Self.unknownCost, (k, rid)) }
+            for (rid, c) in states { relax(i + 1, j + l, rid, c + Self.unknownCost) }
           }
         }
       }
     }
     let endK = n * (m + 1) + m
-    guard
-      let end = best[endK].min(by: {
-        $0.value.cost + connector.getTransitionCost($0.key, 0) < $1.value.cost + connector.getTransitionCost($1.key, 0)
-      })
-    else { return nil }
-    var boundaries: [(text: Int, reading: Int)] = [(n, m)]
-    var at: (k: Int, rid: UInt16)? = (endK, end.key)
-    while let (k, rid) = at, let state = best[k][rid], let back = state.back {
-      boundaries.append((back.k / (m + 1), back.k % (m + 1)))
-      at = back
-    }
-    return (end.value.cost + connector.getTransitionCost(end.key, 0), boundaries.reversed())
+    return best[endK].map { $0.value + connector.getTransitionCost($0.key, 0) }.min()
   }
 
   /// Katakana → hiragana (other characters unchanged).

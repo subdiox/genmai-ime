@@ -168,7 +168,9 @@ func runSamples(_ backend: SessionHandlerBackend, label: String, expect: Bool) a
 func runSelfTest() async -> Int32 {
   // AI settings of the user (read before switching to the temporary profile); the self test enables AI itself.
   let userAISettings = AIConversionSettings.load()
-  let modelDirectory = userAISettings.resolvedModelDirectory
+  let modelDirectory =
+    ProcessInfo.processInfo.environment["GENMAI_MODEL_DIR"].map { URL(filePath: $0) }
+    ?? userAISettings.resolvedModelDirectory
   // Keep the user's learning data untouched: use a temporary profile directory.
   let profile = FileManager.default.temporaryDirectory.appendingPathComponent(
     "GenmaiIME-self-test-\(ProcessInfo.processInfo.processIdentifier)")
@@ -200,12 +202,13 @@ func runSelfTest() async -> Int32 {
   let hook = AIConversionHook.makeGenmai(settings: aiSettings)
   let loadStart = ContinuousClock.now
   await waitForAIModel(hook)
-  print("AI model: \(hook.augmenter.status) after \(ms(ContinuousClock.now - loadStart)) (load + warm-up)")
+  print("AI model: \(hook.augmenter.status) after \(ms(ContinuousClock.now - loadStart))")
   guard hook.augmenter.status == .ready else {
     print("error: the AI model failed to load")
     return 1
   }
   let aiBackend = SessionHandlerBackend(aiHook: hook)
+  await hook.waitForReadingCheck()
   _ = await runSamples(aiBackend, label: "AI conversion on", expect: false)
   // AI off through the hook: must match plain Mozc.
   aiSettings.enabled = false

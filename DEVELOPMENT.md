@@ -41,10 +41,10 @@ a missing model are skipped. [PORTING_STATUS.md](PORTING_STATUS.md) tracks the M
 
 ## Conversion benchmarks
 
-The [README measurements](README.md#benchmarks) use
+The [README benchmarks](README.md#benchmarks) use
 [AJIMEE JWTD_v2/v1](https://github.com/azooKey/AJIMEE-Bench/tree/401666cd56d1a570c2021798b64b6da4396bfd45)
 and [HardBench AFH-400 v3.3](https://github.com/fangquinlan/KanaKanji-HardBench/tree/96882e6c387896dd483a357708d6e779126ad0f1).
-Supply one dataset per process. Use a JSON array with a hiragana `query`, an `answer` array of accepted
+For a new v2 run, supply one dataset per process. Use a JSON array with a hiragana `query`, an `answer` array of accepted
 strings and optional `left_context`. Preserve each benchmark’s accepted variants and context. Omit the
 unscored HardBench example.
 
@@ -54,27 +54,43 @@ export GENMAI_DATA_FILE="$PWD/Data/genmai_optimized.data"
 export GENMAI_MODEL_DIR="/path/to/prepared/model"
 CLI=.build/release/genmai-cli
 /usr/bin/time -l "$CLI" session-eval --plain-only --out-dir build/plain set.json
-/usr/bin/time -l "$CLI" propose --timing --model "$GENMAI_MODEL_DIR" --data "$GENMAI_DATA_FILE" set.json
+/usr/bin/time -l "$CLI" eval --tag v2 --out-dir build set.json
 "$CLI" session-eval --settle idle --out-dir build/session set.json
 ```
 
 - `session-eval --plain-only` uses a temporary profile and skips model loading. It measures the Space key
   after typing the reading. This CLI option was added after the 1.2.0 app release.
-- `propose --timing` times conversion and dictionary reranking together, excluding startup and one warm-up
-  query. It emits each top prediction and its latency. The session check waits for background results and
-  confirms the same aggregate top-1 counts. Individual outputs can differ.
+- `eval` reports full dictionary search and ranking time per query, excluding initial model loading.
+  `session-eval --settle idle` also exercises the IME candidate merging and waits for speculative conversion
+  before pressing Space. For historical measurements, see the instructions at the corresponding app revision.
 - Run each dataset and mode three times sequentially. Take the median per metric. Divide the peak memory
   footprint in bytes by 1,048,576 for MiB.
 
 ## Dictionary and model changes
 
-After updating the pinned Sudachi small lexicon, run `python3 Tools/generate_rendaku.py` and review
-the generated [compound readings](Sources/GenmaiClient/AIConversion/Rendaku.swift).
+The [Genmai 2.0 model](https://huggingface.co/subdiox/genmai-90M/tree/v2.0.0-coreml) scores up to
+32 dictionary candidates with a character BERT and re-evaluates six finalists. The input window holds
+24 left-context scalars, 18 surface scalars and 19 reading scalars plus three special tokens.
+Long readings are split using dictionary word boundaries and punctuation. Each winning chunk becomes
+left context for the next.
 
-To include the accelerated decoder, pass `--B 10 --tree-width 64 --sentence-widths 128 192` to
-[genmai_coreml.py](Tools/coreml/genmai_coreml.py). Genmai checks the dictionary’s proposed conversion
-against the model and reading lattice. This path can return fewer AI alternatives and retain only the
-two leading contexts between chunks. Older packages continue to use the previous decoder.
+To reproduce the Core ML export on macOS, use Python 3.12 and a local copy of the v2 checkpoint.
+
+```sh
+python -m pip install -r Tools/coreml/requirements.txt
+python Tools/coreml/genmai_coreml.py /path/to/checkpoint build/export
+xcrun coremlcompiler compile build/export/genmai.mlpackage build/export
+GENMAI_MODEL_DIR="$PWD/build/export" swift test --filter GenmaiAI
+```
+
+Publish `model-bert-coreml.zip` alongside the checkpoint's `config.json`, `vocab.txt` and
+`relwords.json` under a separate `v2.Y.Z-coreml` tag. Keep the original Python tag intact.
+The archive contains one multifunction package, its ranker configuration and the memory-mapped
+lexical table. The app checks the file hashes and architecture, compiles the package and opens
+all three functions before installing it. Use `Tools/prepare_genmai_model.sh` to install the latest
+compatible model or pass a test directory to keep the user profile untouched.
+For the sandboxed macOS bundle self-test, `GENMAI_MODEL_DIR` must point inside
+`~/Library/Application Support/Genmai/`. The standalone CLI can load a model from any readable directory.
 
 ## Releases
 
@@ -96,9 +112,8 @@ published separately on Hugging Face.
   ([genmai-dictionary](https://huggingface.co/datasets/subdiox/genmai-dictionary), `genmai_optimized.data`) adds
   proper nouns from Japan Post's zip code data (place names) and
   [SudachiDict](https://github.com/WorksApplications/SudachiDict) (Works Applications, Apache 2.0; it includes UniDic
-  and part of NEologd); its notice is in the bundled credits. The AI dictionary scorer also uses attested voiced
-  noun readings from SudachiDict.
-- The separately distributed [Genmai model](https://huggingface.co/subdiox/genmai-90M) is licensed under
-  CC BY-SA 4.0. Its base model is [zenz-v3.2-small](https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf)
-  by Miwa-Keita (Apache 2.0). See the model card for training history and attribution.
+  and part of NEologd); its notice is in the bundled credits.
+- The separately distributed [Genmai model](https://huggingface.co/subdiox/genmai-90M/tree/v2.0.0-coreml) is licensed under
+  CC BY-SA 4.0. Its base model is [Japanese character BERT](https://huggingface.co/tohoku-nlp/bert-base-japanese-char-v3)
+  by Tohoku University (Apache 2.0). See the model card for training history and attribution.
 - [SwiftProtobuf](https://github.com/apple/swift-protobuf) is licensed under Apache 2.0.
