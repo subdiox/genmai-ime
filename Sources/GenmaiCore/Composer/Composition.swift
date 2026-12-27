@@ -207,31 +207,37 @@ public struct Composition: Sendable, Equatable, CustomStringConvertible {
 
     let positionTo = getPosition(transliteratorTo, chunkIt)
 
-    if innerPositionFrom == 0 {
-      return positionTo
-    }
+    return positionTo + convertedOffset(chunkIt, innerPositionFrom, chunkLengthFrom, transliteratorTo)
+  }
 
-    let chunkLengthTo = chunks[chunkIt].getLength(transliteratorTo)
-    if innerPositionFrom == chunkLengthFrom {
-      // If the inner_position_from is the end of the chunk (ex. "ka|"
-      // vs "か"), the converted position should be the end of the
-      // chunk too (ie. "か|").
-      return positionTo + chunkLengthTo
+  // Map increasing segment boundaries in one pass. As in getChunkAt,
+  // a boundary at the end of a chunk belongs to that chunk.
+  func segmentEnds(_ lengths: [Int], _ mode: Transliterators.Transliterator) -> [Int] {
+    guard !chunks.isEmpty else { return Array(repeating: 0, count: lengths.count) }
+    var index = 0
+    var source = 0
+    var target = 0
+    var length = chunks[index].getLength(.local)
+    return lengths.map { count in
+      source += count
+      while source > length && index + 1 < chunks.count {
+        source -= length
+        target += chunks[index].getLength(mode)
+        index += 1
+        length = chunks[index].getLength(.local)
+      }
+      return target + convertedOffset(index, min(source, length), length, mode)
     }
+  }
 
-    if innerPositionFrom > chunkLengthTo {
-      // When inner_position_from is greater than chunk_length_to
-      // (ex. "ts|u" vs "つ", inner_position_from is 2 and
-      // chunk_length_to is 1), the converted position should be the end
-      // of the chunk (ie. "つ|").
-      return positionTo + chunkLengthTo
-    }
-
-    // When inner_position_from is less than or equal to chunk_length_to
-    // (ex. "っ|と" vs "tto", inner_position_from is 1 and
-    // chunk_length_to is 2), the converted position is adjusted from
-    // the beginning of the chunk (ie. "t|to").
-    return positionTo + innerPositionFrom
+  private func convertedOffset(
+    _ index: Int, _ offset: Int, _ length: Int, _ mode: Transliterators.Transliterator
+  ) -> Int {
+    if offset == 0 { return 0 }
+    let target = chunks[index].getLength(mode)
+    // The end of "ka" maps to the end of "か". Inside a chunk use
+    // the same offset, capped at the target length ("ts|u" → "つ|").
+    return offset == length ? target : min(offset, target)
   }
 
   // TODO(komatsu): To be deleted.

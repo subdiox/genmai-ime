@@ -77,11 +77,48 @@ public final class AIConversionHook: Sendable {
     init(_ source: Segment) { copy = source.copy() }
     func restore(into target: Segment) { target.assign(from: copy) }
   }
+  // Start only when a client requests an asynchronous update. Each job
+  // owns its history and publishes a single, completed dictionary pass.
+  private final class Preparation: Sendable {
+    private let result = Mutex<Segments?>(nil)
+    private let history: [FrozenSegment]
+    private let dictionary: any ImmutableConverterInterface
+    private let key: String
+    private let options: ConversionRequest.Options
+
+    init(_ converter: Converter, _ request: ConversionRequest, _ segments: Segments) {
+      history = segments.historySegments.map(FrozenSegment.init)
+      dictionary = converter.immutableConverter
+      key = request.key()
+      options = request.options()
+    }
+
+    func run() {
+      result.withLock { slot in
+        let copy = Segments()
+        for segment in history { segment.restore(into: copy.addSegment()) }
+        copy.initForConvert(key)
+        _ = dictionary.convert(options, copy)
+        slot = copy
+      }
+    }
+
+    func take() -> sending Segments? {
+      result.withLockIfAvailable { value -> sending Segments? in
+        let output = value
+        value = nil
+        return output
+      } ?? nil
+    }
+  }
+
   private struct Prediction {
     let session: UInt64
     let key, reading, context: String
     let cursor: Int
     let segment: FrozenSegment
+    let preparation: Preparation?
+    var job: Task<Void, Never>?
     var requested = false
     var refreshing = false
   }
@@ -151,7 +188,10 @@ public final class AIConversionHook: Sendable {
   public var isEnabled: Bool { settings.enabled }
 
   public func apply(_ settings: AIConversionSettings) {
-    prediction.withLock { $0 = nil }
+    prediction.withLock {
+      $0?.job?.cancel()
+      $0 = nil
+    }
     let s = settings.sanitized
     state.withLock { $0.settings = s }
     debugLog.configure(enabled: s.enabled && s.debugLog)
@@ -186,7 +226,10 @@ public final class AIConversionHook: Sendable {
   /// The user dictionary or the history may have changed (engine reload, history cleared): the learned words are
   /// copied again and costs computed again.
   func dictionaryChanged() {
-    prediction.withLock { $0 = nil }
+    prediction.withLock {
+      $0?.job?.cancel()
+      $0 = nil
+    }
     let (scorer, learned) = readingCheck.withLock { ($0.scorer, $0.learnedWords) }
     learned?.invalidate()
     scorer?.clearCache()
@@ -234,7 +277,7 @@ public final class AIConversionHook: Sendable {
   /// The AI texts in the conversion character form, without empty and duplicate ones, and without those that do
   /// not read as `key` (the conversion key, hiragana) when the reading check is on. `dropped`: the texts the check
   /// removed.
-  func candidateTexts(_ raw: [String], key: String, settings: AIConversionSettings) -> (
+  func candidateTexts(_ raw: [String], key: String, settings: AIConversionSettings, firstOnly: Bool = false) -> (
     texts: [String], dropped: [String]
   ) {
     let forms = CharacterFormManager.getCharacterFormManager()
@@ -243,7 +286,8 @@ public final class AIConversionHook: Sendable {
     guard settings.readingCheck, let checker = readingCheck.withLock({ $0.checker }) else {
       return (texts, [])
     }
-    let kept = checker.filter(texts, reading: key)
+    let kept = checker.filter(texts, reading: key, limit: firstOnly ? 1 : texts.count)
+    if firstOnly { return (kept, []) }
     return (kept, texts.filter { !kept.contains($0) })
   }
 
@@ -293,6 +337,7 @@ public final class AIConversionHook: Sendable {
       {
         saved?.refreshing = true
       } else {
+        saved?.job?.cancel()
         saved = nil
       }
     }
@@ -330,7 +375,7 @@ public final class AIConversionHook: Sendable {
     }
   }
 
-  func restoreSuggestion(_ request: ConversionRequest, _ segments: Segments) -> Bool {
+  func restoreSuggestion(_ request: ConversionRequest, _ segments: Segments, prepared: inout Segments?) -> Bool {
     guard request.requestType() == .suggestion, !request.options().incognitoMode,
       segments.conversionSegmentsSize == 0, isEnabled
     else { return false }
@@ -344,6 +389,7 @@ public final class AIConversionHook: Sendable {
         CharacterFormManager.getCharacterFormManager().convertPreeditString(
           request.composer().getQueryForConversion()) == p.reading
       else { return false }
+      prepared = p.preparation?.take()
       p.segment.restore(into: segments.addSegment())
       return true
     }
@@ -530,7 +576,9 @@ public final class AIConversionHook: Sendable {
   /// the suggestion window shows the AI result while typing and SPACE gives the same text. Nothing changes when
   /// the AI result for the composition is not ready, for partial suggestion / prediction (cursor inside the
   /// composition) and for multi-segment results. Costs one Mozc conversion (a few ms) when a result is ready.
-  func augmentSuggestion(_ request: ConversionRequest, _ segments: Segments, _ converter: any ConverterInterface) {
+  func augmentSuggestion(
+    _ request: ConversionRequest, _ segments: Segments, _ converter: any ConverterInterface, prepared: Segments? = nil
+  ) {
     let type = request.requestType()
     // Suggestions from the user history: AI candidates committed by earlier versions were learned with the mark.
     AIConversionMerger.unmarkAI(segments)
@@ -547,6 +595,13 @@ public final class AIConversionHook: Sendable {
     let reading = forms.convertPreeditString(key)
     guard !reading.isEmpty else { return }
     let context = conversionContext(segments)
+    func makeRequest() -> ConversionRequest {
+      var options = ConversionRequest.Options()
+      options.enableUserHistoryForConversion = request.options().enableUserHistoryForConversion
+      options.requestType = .conversion
+      return ConversionRequestBuilder().setConversionRequestView(request).setOptions(options)
+        .setKey(key).build()
+    }
     guard let raw = augmenter.readyResult(reading: reading, context: context, maxResults: settings.candidateCount)
     else {
       let session = state.withLock { s in
@@ -559,27 +614,38 @@ public final class AIConversionHook: Sendable {
         prediction.withLock {
           $0 = Prediction(
             session: session, key: request.key(), reading: reading, context: context,
-            cursor: request.composer().getCursor(), segment: FrozenSegment(segments.conversionSegment(0)))
+            cursor: request.composer().getCursor(), segment: FrozenSegment(segments.conversionSegment(0)),
+            preparation: key.isEmpty ? nil : (converter as? Converter).map { Preparation($0, makeRequest(), segments) })
         }
       }
       return
     }
-    let (texts, dropped) = candidateTexts(raw, key: key, settings: settings)
-    guard !texts.isEmpty else { return }
-    var options = ConversionRequest.Options()
-    options.enableUserHistoryForConversion = request.options().enableUserHistoryForConversion
-    options.requestType = .conversion
-    let conversionRequest = ConversionRequestBuilder().setConversionRequestView(request).setOptions(options)
-      .setKey(key).build()
-    let conversion = segments.copy()
-    conversion.clearConversionSegments()
-    guard converter.startConversion(conversionRequest, conversion), conversion.conversionSegmentsSize > 0 else {
-      return
+    guard !raw.isEmpty else { return }
+    let conversionRequest = makeRequest()
+    let conversion: Segments
+    if let prepared, let concrete = converter as? Converter {
+      conversion = prepared
+      guard concrete.finishPreparedConversion(conversionRequest, conversion) else { return }
+    } else {
+      conversion = segments.copy()
+      conversion.clearConversionSegments()
+      guard converter.startConversion(conversionRequest, conversion) else { return }
+    }
+    guard conversion.conversionSegmentsSize > 0 else { return }
+    // Only the literal-script tie-break in the merger can change the
+    // winner based on lower candidates. In that case run the full filter.
+    // Debug logs also report the complete list and any rejected readings.
+    var (texts, dropped) = candidateTexts(raw, key: key, settings: settings, firstOnly: !debugLog.isEnabled)
+    guard let first = texts.first else { return }
+    if !debugLog.isEnabled, raw.count >= 3, texts.count == 1,
+      AIConversionMerger.mayPreferThird(first, in: conversion)
+    {
+      (texts, dropped) = candidateTexts(raw, key: key, settings: settings)
     }
     let rejected = Set(state.withLock { $0.rejected })
     let outcome = AIConversionMerger.apply(
       texts, to: conversion, request: conversionRequest, converter: converter,
-      maxCandidates: settings.candidateCount, rejected: { rejected.contains($0) },
+      maxCandidates: 1, rejected: { rejected.contains($0) },
       keepsDictionaryWord: dictionaryWordRule())
     let shown = Self.topValue(conversion)
     let segment = segments.mutableConversionSegment(0)
@@ -620,9 +686,29 @@ public final class AIConversionHook: Sendable {
       return (session.lastReading, context, pending?.reading == session.lastReading && pending?.context == context)
     }
     guard let (reading, context, missed) = request else { return nil }
-    if missed { prediction.withLock { $0?.requested = true } }
-    if let update = augmenter.resultUpdate(reading: reading, context: context) { return update }
-    if missed, augmenter.readyResult(reading: reading, context: context, maxResults: 1)?.first != nil {
+    let update = augmenter.resultUpdate(reading: reading, context: context)
+    guard missed else { return update }
+    let job = prediction.withLock { saved -> Task<Void, Never>? in
+      saved?.requested = true
+      guard update != nil, let preparation = saved?.preparation else { return nil }
+      let task = Task.detached(priority: .userInitiated) {
+        guard !Task.isCancelled else { return }
+        preparation.run()
+      }
+      saved?.job = task
+      return task
+    }
+    if let update {
+      guard let job else { return update }
+      // Do not launch a second dictionary pass on the input thread when
+      // the model wins the race. A new keystroke invalidates this snapshot.
+      return Task {
+        guard await update.value else { return false }
+        await job.value
+        return true
+      }
+    }
+    if augmenter.readyResult(reading: reading, context: context, maxResults: 1)?.first != nil {
       return Task { true }
     }
     return nil
@@ -809,9 +895,11 @@ public final class AugmentingConverter: ConverterInterface {
   }
   public func startPrediction(_ request: ConversionRequest, _ segments: Segments) -> Bool {
     hook.beginSuggestion(request)
-    let result = hook.restoreSuggestion(request, segments) || base.startPrediction(request, segments)
+    var prepared: Segments?
+    let result =
+      hook.restoreSuggestion(request, segments, prepared: &prepared) || base.startPrediction(request, segments)
     if result {
-      hook.augmentSuggestion(request, segments, base)
+      hook.augmentSuggestion(request, segments, base, prepared: prepared)
     }
     return result
   }

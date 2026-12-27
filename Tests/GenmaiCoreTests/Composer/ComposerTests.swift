@@ -275,6 +275,25 @@ private let kSora = "空"
     #expect(transliterations[.fullAscii] == "’”｀")
   }
 
+  @Test func batchedTransliterationsMatchIndividualSlices() {
+    table.addRule("ga", "が", "")
+    table.addRule("kya", "きゃ", "")
+    table.addRule("na", "な", "")
+    composer.insertCharacter("gakyanaK")
+    let data = composer.createComposerData()
+    for lengths in [[1, 1, 1, 1, 1], [1, 2, 2], [3, 1, 30]] {
+      let values = data.segmentTransliterations(lengths)
+      #expect(values.count == lengths.count)
+      var offset = 0
+      for (index, length) in lengths.enumerated() {
+        var expected = Transliterations()
+        data.getSubTransliterations(offset, length, &expected)
+        #expect(values[index] == expected)
+        offset += length
+      }
+    }
+  }
+
   @Test func getSubTransliterations() throws {
     table.addRule("ka", "か", "")
     table.addRule("n", "ん", "")

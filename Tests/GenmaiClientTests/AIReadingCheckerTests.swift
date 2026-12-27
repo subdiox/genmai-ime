@@ -67,6 +67,14 @@ struct AIReadingCheckerTests {
     #expect(!checker.isReadable("今日は早めに帰ります", reading: "きょうははやめにかえりました"))
   }
 
+  @Test func previewMatchesTheFirstFilteredCandidate() {
+    let reading = "ははははがいたいらしい"
+    for texts in [[], ["母は歯痒いらしい", "母は歯が痛いらしい", "ハハハハが痛いらしい"], ["全然違う", "まったく別"]] {
+      #expect(
+        checker.filter(texts, reading: reading, limit: 1) == Array(checker.filter(texts, reading: reading).prefix(1)))
+    }
+  }
+
   @Test func filterKeepsOrderAndTheFirstWhenNothingIsReadable() {
     let r = "ははははがいたいらしい"
     #expect(

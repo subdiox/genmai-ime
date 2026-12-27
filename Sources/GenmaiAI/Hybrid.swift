@@ -15,9 +15,13 @@ package final class Hybrid {
   // Only reuse complete, unchanged chunks in the most recent composition.
   // Dictionary updates (including learned words) reassign dictionary.
   private var prefix: (context: String, width: Int, chunks: [String], scores: [Scores])?
+  // The context-free reader pass is identical for a repeated reading
+  // with the same dictionary proposals. Never cache surrounding text.
+  private var priors = [[Int32]: [Float]]()
   private var generation: Int?
   var dictionary: AIDictionaryScorer? {
     didSet {
+      priors.removeAll()
       generation = nil
       prefix = nil
     }
@@ -74,7 +78,16 @@ package final class Hybrid {
         for (j, id) in row.ids.enumerated() { x[i * n + j] = id }
         for j in row.boundary..<n { x[(i + size) * n + j] = 1 }
       }
-      try decoder.rank(x, size, n, &out)
+      let reusable = size == 32 && batch.allSatisfy { rows[$0].boundary == 1 }
+      if reusable, let scores = priors[x] {
+        out = scores
+      } else {
+        try decoder.rank(x, size, n, &out)
+        if reusable {
+          if priors.count >= 96 { priors.removeAll(keepingCapacity: true) }
+          priors[x] = out
+        }
+      }
       for (i, index) in batch.enumerated() { result[index] = out[i] }
       start += batch.count
     }

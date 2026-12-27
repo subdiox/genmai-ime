@@ -99,6 +99,8 @@ public final class AIDictionaryScorer: Sendable {
       let key = String(rest.prefix(length))
       let collector = Collector(user: false, exact: key)
       suffixDictionary.lookupPredictive(key, callback: collector)
+      // If no suffix starts with this prefix, extending it cannot match.
+      if !collector.sawPrefix { break }
       words += collector.words
     }
     for word in words {
@@ -408,11 +410,13 @@ public final class AIDictionaryScorer: Sendable {
     let user: Bool
     var words: [Word] = []
     let exact: String?
+    var sawPrefix = false
     init(user: Bool, exact: String? = nil) {
       self.user = user
       self.exact = exact
     }
     func onKey(_ key: String) -> DictionaryCallbackResult {
+      sawPrefix = true
       if let exact, exact != key { return .traverseDone }
       return .traverseContinue
     }

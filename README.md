@@ -45,15 +45,15 @@ using dictionary conversion and download the model later in **Settings → AI**.
 
 ## Benchmarks
 
-Genmai 2.0.0 with Genmai 90M v2.1.2 INT8 on an Apple M4 Pro running macOS 27.3.
+Genmai 2.0.1 with Genmai 90M v2.1.2 INT8 on an Apple M4 Pro running macOS 27.3.
 Top-1 accuracy counts exact matches between the first candidate and any accepted answer.
 
 | Benchmark | AI | Top-1 accuracy | Median | P95 | Peak memory |
 |:---|:---:|---:|---:|---:|---:|
-| [AJIMEE](https://github.com/azooKey/AJIMEE-Bench) · JWTD_v2/v1 | Off | 57.0% (114/200) | 7.71 ms | 36.44 ms | 17.2 MiB |
-| AJIMEE | On | **94.5%** (189/200) | 30.61 ms | 127.13 ms | 111.7 MiB |
-| [HardBench](https://github.com/fangquinlan/KanaKanji-HardBench) · AFH-400 v3.3 | Off | 29.5% (118/400) | 1.18 ms | 2.77 ms | 12.8 MiB |
-| HardBench | On | **83.5%** (334/400) | 30.45 ms | 62.46 ms | 138.5 MiB |
+| [AJIMEE](https://github.com/azooKey/AJIMEE-Bench) · JWTD_v2/v1 | Off | 57.0% (114/200) | 5.31 ms | 19.27 ms | 17.5 MiB |
+| AJIMEE | On | **94.5%** (189/200) | 25.73 ms | 108.31 ms | 88.8 MiB |
+| [HardBench](https://github.com/fangquinlan/KanaKanji-HardBench) · AFH-400 v3.3 | Off | 29.5% (118/400) | 1.04 ms | 2.51 ms | 12.4 MiB |
+| HardBench | On | **83.5%** (334/400) | 25.11 ms | 58.84 ms | 66.2 MiB |
 
 The CLI uses the IME session engine and presses Space immediately after entering each reading.
 Times measure the wait from Space to candidates, excluding model setup and UI rendering.

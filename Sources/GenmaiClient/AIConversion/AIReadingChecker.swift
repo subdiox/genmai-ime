@@ -56,8 +56,14 @@ public final class AIReadingChecker: Sendable {
   /// `texts` without the candidates that cannot be read as `reading`, in the same order. If none can, the first
   /// one is kept (better than nothing).
   public func filter(_ texts: [String], reading: String) -> [String] {
+    filter(texts, reading: reading, limit: texts.count)
+  }
+
+  // A suggestion only consumes the top result. Stop as soon as it is
+  // known, retaining the exact same fallback if every reading fails.
+  func filter(_ texts: [String], reading: String, limit: Int) -> [String] {
     let folded = Self.fold(reading)
-    let kept = texts.filter { text in
+    func passes(_ text: String) -> Bool {
       let key = reading + "\0" + text
       if let cached = results.withLock({ $0[key] }) {
         return cached
@@ -70,6 +76,11 @@ public final class AIReadingChecker: Sendable {
         r[key] = readable
       }
       return readable
+    }
+    var kept = [String]()
+    for text in texts where passes(text) {
+      kept.append(text)
+      if kept.count == limit { break }
     }
     return kept.isEmpty ? Array(texts.prefix(1)) : kept
   }

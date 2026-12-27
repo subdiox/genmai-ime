@@ -30,13 +30,12 @@ public struct GenmaiTokenizer: Sendable {
     let b: Int32
   }
 
-  private let vocab: [String: Int32]
   private let idToToken: [Int32: String]
   /// (left id, right id) -> (rank, merged id).
   private let merges: [MergeKey: (rank: Int32, id: Int32)]
   private let added: [AddedToken]
   private let specialIDs: Set<Int32>
-  private let byteToChar: [Character]
+  private let byteIDs: [Int32?]
   private let charToByte: [Character: UInt8]
 
   public let bosTokenID: Int32
@@ -108,12 +107,11 @@ public struct GenmaiTokenizer: Sendable {
     guard let bos = vocab[bosToken], let eos = vocab[eosToken] else {
       throw LoadError.malformed("bos/eos tokens \(bosToken) \(eosToken)")
     }
-    self.vocab = vocab
     self.idToToken = idToToken
     self.merges = merges
     self.added = added
     self.specialIDs = specialIDs
-    self.byteToChar = byteToChar
+    byteIDs = byteToChar.map { vocab[String($0)] }
     self.charToByte = charToByte
     self.bosTokenID = bos
     self.eosTokenID = eos
@@ -156,11 +154,12 @@ public struct GenmaiTokenizer: Sendable {
   private func encodeSegment(_ s: ArraySlice<Unicode.Scalar>, into ids: inout [Int32]) {
     guard !s.isEmpty else { return }
     for word in Self.preTokenize(Array(s)) {
-      var mapped: [String] = []
-      for scalar in word {
-        for b in String(String.UnicodeScalarView([scalar])).utf8 {
-          mapped.append(String(byteToChar[Int(b)]))
-        }
+      // Byte-level BPE starts from the same 256 symbols for every word.
+      // Absent byte symbols are dropped, as in the checkpoint tokenizer.
+      var mapped = [Int32]()
+      mapped.reserveCapacity(word.count * 3)
+      for byte in String(String.UnicodeScalarView(word)).utf8 {
+        if let id = byteIDs[Int(byte)] { mapped.append(id) }
       }
       bpe(mapped, into: &ids)
     }
@@ -231,9 +230,8 @@ public struct GenmaiTokenizer: Sendable {
     return out
   }
 
-  private func bpe(_ chars: [String], into ids: inout [Int32]) {
-    // symbols for characters in the vocabulary (others are dropped: no unk token, no byte fallback)
-    var sym: [Int32] = chars.compactMap { vocab[$0] }
+  private func bpe(_ symbols: [Int32], into ids: inout [Int32]) {
+    var sym = symbols
     guard sym.count > 1 else {
       ids.append(contentsOf: sym)
       return

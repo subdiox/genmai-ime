@@ -226,6 +226,20 @@ func conversionRequest() -> ConversionRequest {
     #expect(first.candidate(3).description != "AI")
   }
 
+  @Test func previewAndFullConversionAgreeOnLiteralPair() {
+    for texts in [["ヘンシン", "へんしん", "変身"], ["へんしん", "ヘンシン", "変身"]] {
+      for limit in [1, 5] {
+        let segments = makeSegments([("へんしん", ["返信", "変身", "へんしん", "ヘンシン"])])
+        #expect(AIConversionMerger.mayPreferThird(texts[0], in: segments))
+        #expect(!AIConversionMerger.mayPreferThird("返信", in: segments))
+        AIConversionMerger.apply(
+          texts, to: segments, request: conversionRequest(),
+          converter: ResizingConverterStub(), maxCandidates: limit)
+        #expect(tops(segments) == ["変身"])
+      }
+    }
+  }
+
   @Test func singleKatakanaWinnerIsPreserved() {
     let segments = makeSegments([("かめら", ["亀ら", "カメラ"])])
     AIConversionMerger.apply(

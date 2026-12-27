@@ -521,8 +521,20 @@ public final class Converter: ConverterInterface, @unchecked Sendable {
       // Therefore, this is not an error.
     }
 
+    finishConversionPass(request, segments)
+  }
+
+  // Only the immutable dictionary pass may run off the session thread.
+  // Prediction and rewriters use the current session's mutable state.
+  private func finishConversionPass(_ request: ConversionRequest, _ segments: Segments) {
     maybeApplyPredictionToConversion(request, segments)
     applyPostProcessing(request, segments)
+  }
+
+  package func finishPreparedConversion(_ request: ConversionRequest, _ segments: Segments) -> Bool {
+    assert(request.requestType() == .conversion)
+    finishConversionPass(request, segments)
+    return isValidSegments(request, segments)
   }
 
   /// Resizes conversion segments to match inner segment boundaries of result

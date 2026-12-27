@@ -53,16 +53,10 @@ public final class TransliterationRewriter: RewriterInterface {
     }
 
     var modified = false
-    var compositionPos = 0
-    for segment in segments.conversionSegments {
-      let compositionLen = segment.keyLen
-      if compositionLen == 0 {
-        continue
-      }
-      var t13ns: Transliterations = []
-      request.composer().getSubTransliterations(compositionPos, compositionLen, &t13ns)
-      compositionPos += compositionLen
-
+    let targets = segments.conversionSegments.filter { $0.keyLen > 0 }
+    let values = request.composer().segmentTransliterations(targets.map(\.keyLen))
+    for (segment, value) in zip(targets, values) {
+      var t13ns = value
       modifyT13ns(request, segment, &t13ns)
       modified = setTransliterations(t13ns, segment.key, segment) || modified
     }

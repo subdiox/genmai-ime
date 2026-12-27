@@ -337,9 +337,12 @@ private enum Common {
     _ composition: Composition, _ position: Int, _ size: Int,
     _ transliterations: inout Transliterations
   ) {
-    for t13nType in transliterationTypeArray {
-      let t13n = getSubTransliteration(composition, t13nType, position, size)
-      transliterations.append(t13n)
+    var bases = [Transliterators.Transliterator: String]()
+    for type in transliterationTypeArray {
+      let mode = getTransliterator(type)
+      let base = bases[mode] ?? getTransliteratedText(composition, mode, position, size)
+      bases[mode] = base
+      transliterations.append(transliterate(type, base))
     }
   }
 
@@ -442,6 +445,28 @@ public struct ComposerData: Sendable {
   /// Generate transliterations.
   public func getTransliterations(_ t13ns: inout Transliterations) {
     Common.getTransliterations(composition, &t13ns)
+  }
+
+  // Render the whole composition once per mode, then slice at the
+  // original composer boundaries. ASCII case variants share a mode.
+  func segmentTransliterations(_ lengths: [Int]) -> [Transliterations] {
+    var results = Array(repeating: Transliterations(), count: lengths.count)
+    var parts = [Transliterators.Transliterator: [String]]()
+    for type in transliterationTypeArray {
+      let mode = getTransliterator(type)
+      if parts[mode] == nil {
+        let base = composition.getStringWithTransliterator(mode)
+        var start = 0
+        parts[mode] = composition.segmentEnds(lengths, mode).map { end in
+          defer { start = end }
+          return String(Util.utf8SubString(base, start, end < start ? Int.max : end - start))
+        }
+      }
+      for (i, part) in (parts[mode] ?? []).enumerated() {
+        results[i].append(transliterate(type, part))
+      }
+    }
+    return results
   }
 
   /// Generate substrings of transliterations.

@@ -322,6 +322,22 @@ public enum AIConversionMerger {
     }
   }
 
+  // Fast negative test for the literal-script tie-break below. Either
+  // script can come first, but the rest of the sentence must be unchanged.
+  static func mayPreferThird(_ first: String, in segments: Segments) -> Bool {
+    let head = segments.conversionSegment(0)
+    guard head.candidatesSize > 0, head.candidate(0).value.contains(where: AIReadingChecker.isKanji) else {
+      return false
+    }
+    var tail = ""
+    for segment in segments.conversionSegments.dropFirst() {
+      guard segment.candidatesSize > 0 else { return false }
+      tail += segment.candidate(0).value
+    }
+    return first == head.key + tail
+      || (first.hasSuffix(tail) && Japanese.katakanaToHiragana(first.dropLast(tail.count)) == head.key)
+  }
+
   /// Applies `texts` (AI n-best, best first) to `segments` (just converted by Mozc with `request`).
   /// `converter` is the Mozc converter (used to resize segments). `keepsDictionaryWord(engine, ai, tops)`: whether
   /// Mozc's text for a group of segments (key, value; `tops` the segments' top candidates) stays instead of the AI's
@@ -468,6 +484,8 @@ public enum AIConversionMerger {
         outcome.aiSegments.append(Piece(key: segment.key, value: g.text))
       }
     }
+
+    guard maxCandidates > 1 else { return outcome }
 
     // 4. The AI alternatives, cut at the final segment boundaries.
     let readingLengths = groupKeys.map { $0.unicodeScalars.count }
