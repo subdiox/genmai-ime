@@ -81,6 +81,7 @@ fi
 
 echo "==> swift build -c $CONFIGURATION (GenmaiIME, GenmaiApp)"
 swift build --arch arm64 --package-path "$ROOT" --build-path "$BUILD_PATH" -c $CONFIGURATION --product GenmaiIME
+swift build --arch arm64 --package-path "$ROOT" --build-path "$BUILD_PATH" -c $CONFIGURATION --product GenmaiInputSourceTool
 # Swift Build can record the deployment target as the SDK in LC_BUILD_VERSION.
 # Link the settings app with the actual SDK version for native window chrome.
 SDK_VERSION=$(xcrun --sdk macosx --show-sdk-version)
@@ -90,7 +91,8 @@ BIN_DIR=$(swift build --arch arm64 --package-path "$ROOT" --build-path "$BUILD_P
 
 echo "==> assembling $OUT"
 rm -rf "$OUT"
-mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources"
+mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources" "$OUT/Contents/Helpers"
+cp "$BIN_DIR/GenmaiInputSourceTool" "$OUT/Contents/Helpers/"
 
 substitute() {
   sed -e "s|\${PRODUCT_NAME}|$PRODUCT_NAME|g" \
@@ -216,6 +218,7 @@ else
   echo "==> codesign ($CODESIGN_IDENTITY)"
   CODESIGN_FLAGS=(--sign "$CODESIGN_IDENTITY" --options runtime --timestamp)
 fi
+codesign --force $CODESIGN_FLAGS --identifier "$BUNDLE_ID.InputSourceTool" "$OUT/Contents/Helpers/GenmaiInputSourceTool"
 codesign --force $CODESIGN_FLAGS "$TOOL"
 codesign --force $CODESIGN_FLAGS --entitlements "$ROOT/Tools/GenmaiIME.entitlements" "$OUT"
 codesign --verify --strict --deep "$OUT"

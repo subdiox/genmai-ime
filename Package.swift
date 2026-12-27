@@ -30,6 +30,7 @@ let package = Package(
     .executable(name: "GenmaiIME", targets: ["GenmaiIME"]),
     .executable(name: "GenmaiApp", targets: ["GenmaiApp"]),
     .executable(name: "GenmaiUninstaller", targets: ["GenmaiUninstaller"]),
+    .executable(name: "GenmaiInputSourceTool", targets: ["GenmaiInputSourceTool"]),
     // genmai: dictionary candidate ranking (Reader and Decoder on Core ML).
     .library(name: "GenmaiAI", targets: ["GenmaiAI"]),
     .executable(name: "genmai-cli", targets: ["genmai-cli"]),
@@ -110,10 +111,14 @@ let package = Package(
       dependencies: ["GenmaiGUI", "GenmaiClient", "GenmaiBase"],
       swiftSettings: swiftSettings
     ),
+    // The one-shot system helper runs without AppKit, the IME or the user's profile.
+    .target(name: "GenmaiInputSourceMaintenance", swiftSettings: swiftSettings),
+    .executableTarget(
+      name: "GenmaiInputSourceTool", dependencies: ["GenmaiInputSourceMaintenance"], swiftSettings: swiftSettings),
     // mac/Uninstaller: the SwiftUI uninstaller app (bundle: Tools/make_uninstaller_bundle.sh).
     .executableTarget(
       name: "GenmaiUninstaller",
-      dependencies: ["GenmaiBase"],
+      dependencies: ["GenmaiBase", "GenmaiInputSourceMaintenance"],
       swiftSettings: swiftSettings
     ),
     // genmai AI converter (Reader and Decoder on Core ML). Uses the live IME dictionary.
@@ -169,7 +174,9 @@ let package = Package(
         "GenmaiMac", "GenmaiClient", "GenmaiRenderer", "GenmaiProtocol", "GenmaiBase", "GenmaiCore", "GenmaiSession",
       ], swiftSettings: swiftSettings),
     .testTarget(
-      name: "GenmaiUninstallerTests", dependencies: ["GenmaiUninstaller", "GenmaiBase"], swiftSettings: swiftSettings),
+      name: "GenmaiUninstallerTests",
+      dependencies: ["GenmaiUninstaller", "GenmaiBase", "GenmaiInputSourceMaintenance"],
+      swiftSettings: swiftSettings),
     .testTarget(
       name: "GenmaiIOSTests",
       dependencies: ["GenmaiIOS", "GenmaiClient", "GenmaiProtocol", "GenmaiBase", "GenmaiCore"],

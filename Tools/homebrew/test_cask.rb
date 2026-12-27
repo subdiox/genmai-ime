@@ -21,6 +21,11 @@ helper = Pathname("Genmai.app/Contents/Resources/Genmai.app/Contents/MacOS/Genma
   raise "Unexpected installer script" if artifacts.grep(Cask::Artifact::Installer).any?
 
   uninstall = artifacts.grep(Cask::Artifact::Uninstall).fetch(0).directives
+  script = uninstall.fetch(:script)
+  tool = "Genmai.app/Contents/Helpers/GenmaiInputSourceTool"
+  raise "Missing input source helper" unless (build/tool).executable?
+  raise "Wrong uninstall helper" unless script.fetch(:executable) == (system_dir/tool).to_s
+  raise "Wrong uninstall action" unless script.fetch(:args) == ["--remove-system"] && script.fetch(:sudo)
   raise "Missing receipt" unless Regexp.new(uninstall.fetch(:pkgutil)).match?("io.github.subdiox.genmai.pkg")
   raise "Unexpected per-user uninstall" if uninstall.key?(:trash) || uninstall.key?(:delete)
 

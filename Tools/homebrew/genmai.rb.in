@@ -15,9 +15,17 @@ cask "genmai" do
                   executable: "/Library/Input Methods/Genmai.app/Contents/Resources/Genmai.app/Contents/MacOS/Genmai",
                   args:       ["--cli"]
 
-  uninstall pkgutil: "^io\\.github\\.subdiox\\.genmai\\.pkg$"
+  uninstall script:  {
+              executable: "/Library/Input Methods/Genmai.app/Contents/Helpers/GenmaiInputSourceTool",
+              args:       ["--remove-system"],
+              sudo:       true,
+            },
+            pkgutil: "^io\\.github\\.subdiox\\.genmai\\.pkg$"
 
   caveats <<~EOS
+    入力メニューで「ひらがな (Genmai)」を選ぶと日本語を入力できます。
+    反映されない場合はシステム設定や使用中のアプリを開き直し、それでも表示されない場合は再ログインしてください。
+
     AI 変換を使うには、次のコマンドでモデルをダウンロードしてください。
       genmai model install
 

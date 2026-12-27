@@ -9,22 +9,24 @@ public enum InputModeSetup {
   public static func register(updating: Bool, bundle: Bundle = .main) -> Bool {
     guard bundle.bundleIdentifier == SystemInputModes.bundleID else { return false }
     let sources = SystemInputModes.live
-    let alreadyEnabled = sources.read()?.parentEnabled == true
     let result = TISRegisterInputSource(bundle.bundleURL as CFURL)
     if result != noErr { print("Genmai registration returned \(result)") }
-    return configure(sources, updating: updating || alreadyEnabled)
+    return configure(sources, updating: updating)
   }
 
   static func configure(_ sources: SystemInputModes, updating: Bool) -> Bool {
     guard let before = sources.read() else { return false }
     // A disabled parent on upgrade can be deliberate, too.
-    if updating || before.parentEnabled { return true }
-    guard sources.perform(.enableParent), let state = sources.read(), state.parentEnabled else {
-      return false
-    }
-    // Unified registration may already have enabled all modes.
-    for mode in GenmaiInputMode.allCases where !state.enabled.contains(mode) {
-      _ = sources.setEnabled(true, for: mode)
+    if updating { return true }
+    // A system registration can bring back an enabled Genmai while ABC is still
+    // selected. Keep the user's subset, but finish selecting a mode on install.
+    if !before.parentEnabled {
+      guard sources.perform(.enableParent), let state = sources.read(), state.parentEnabled else {
+        return false
+      }
+      for mode in GenmaiInputMode.allCases where !state.enabled.contains(mode) {
+        _ = sources.setEnabled(true, for: mode)
+      }
     }
     guard let after = sources.read(), after.parentEnabled,
       let first = GenmaiInputMode.allCases.first(where: {

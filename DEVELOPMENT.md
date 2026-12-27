@@ -14,6 +14,12 @@ Run `Tools/make_ime_bundle.sh` to download the pinned dictionary, build `build/G
 conversion self-test. Run `Tools/make_installer_pkg.sh` for a local `build/Genmai.pkg`. The local package
 is unsigned by default. The macOS package targets arm64 only. See the [installation instructions](README.md#install-on-macos).
 
+For all-user installs the signed `GenmaiInputSourceTool` registers the system bundle as root.
+The console user handles mode selection and the input menu. The per-user installer skips the root step.
+The bundled uninstaller and Homebrew use the same helper to remove the system bundle and refresh the
+input source cache before the helper exits. Homebrew then forgets the package receipt.
+Run `Tools/installer/test_postinstall.sh` to test the install paths without changing macOS settings.
+
 ### Homebrew
 
 The package build renders [the Genmai cask](Tools/homebrew/genmai.rb.in) to `build/homebrew/Casks/genmai.rb`.

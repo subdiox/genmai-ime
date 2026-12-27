@@ -35,6 +35,9 @@ If Genmai is missing from the menu, open **System Settings → Keyboard**. Click
 Choose which of the five modes appear in the input menu under **Genmai Settings → Input → Input modes**.
 Updates preserve the modes you selected.
 
+If System Settings or an open app still shows the old input sources after installation or removal,
+quit and reopen that app. If the list is still out of date, log out of macOS and back in.
+
 Select Genmai and open its settings from the input menu to change key bindings, suggestions or conversion behavior.
 
 ## Enable AI conversion

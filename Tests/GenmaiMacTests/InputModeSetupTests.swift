@@ -60,6 +60,15 @@ import Testing
     #expect(fake.actions == [.enableParent, .select(.hiragana)])
   }
 
+  @Test func registeredBeforeUserSetupSelectsHiraganaOnlyOnFreshInstall() {
+    let fake = Fake(enabled: [.hiragana, .roman])
+    #expect(InputModeSetup.configure(fake.sources, updating: true))
+    #expect(fake.actions.isEmpty)
+    #expect(InputModeSetup.configure(fake.sources, updating: false))
+    #expect(fake.actions == [.select(.hiragana)])
+    #expect(fake.state.enabled == [.hiragana, .roman])
+  }
+
   @Test func neverSelectsUnavailableOrUnselectableMode() {
     let fake = Fake()
     fake.ignored = [.hiragana]

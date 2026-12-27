@@ -6,6 +6,7 @@
 // by Tools/make_ime_bundle.sh.
 
 import AppKit
+import GenmaiInputSourceMaintenance
 import SwiftUI
 
 final class UninstallerAppDelegate: NSObject, NSApplicationDelegate {
@@ -16,7 +17,12 @@ final class UninstallerAppDelegate: NSObject, NSApplicationDelegate {
 struct UninstallerApp: App {
   @NSApplicationDelegateAdaptor(UninstallerAppDelegate.self) private var appDelegate
   @State private var controller = UninstallerController(
-    uninstaller: Uninstaller(layout: .installed, runner: AuthorizationPrivilegedCommandRunner()))
+    uninstaller: Uninstaller(
+      layout: .installed, runner: AuthorizationPrivilegedCommandRunner(),
+      refreshUserSources: { bundle in
+        InputSourceMaintenance.refreshAfterRemoval(bundle)
+        InputSourceMaintenance.reloadMenu(afterRemoval: true)
+      }))
 
   var body: some Scene {
     Window(UninstallerStrings().windowTitle, id: "uninstaller") {

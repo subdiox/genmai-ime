@@ -15,16 +15,28 @@
 # user (a marker in the profile, so updates do not open it again).
 DESTINATION=${2%/}
 APP="$DESTINATION/Library/Input Methods/@@@GENMAI_APP_NAME@@@"
+HELPER="$APP/Contents/Helpers/GenmaiInputSourceTool"
+INSTALL_UID=$(/usr/bin/id -u) || exit 1
+
+# Sandboxed clients can still be reading the system input source cache when
+# the console user's TIS list already reports every mode as enabled.
+if [ -z "$DESTINATION" ]; then
+  if [ "$INSTALL_UID" != 0 ] || ! "$HELPER" --register-system; then
+    echo "Genmai: could not register the system input method." >&2
+    exit 1
+  fi
+fi
+
 CONSOLE_USER=`/usr/bin/stat -f%Su /dev/console`
 
-# Registration needs both the user's credentials and their GUI bootstrap session.
+# Enabling and selecting input modes require the console user's GUI session.
 case "$CONSOLE_USER" in ""|root|loginwindow|_mbsetupuser) exit 0 ;; esac
 USER_ID=$(/usr/bin/id -u "$CONSOLE_USER") || exit 0
-if [ "$(/usr/bin/id -u)" != 0 ] && [ "$(/usr/bin/id -u)" != "$USER_ID" ]; then
+if [ "$INSTALL_UID" != 0 ] && [ "$INSTALL_UID" != "$USER_ID" ]; then
   exit 0
 fi
 as_user() {
-  if [ "$(/usr/bin/id -u)" = 0 ]; then
+  if [ "$INSTALL_UID" = 0 ]; then
     /bin/launchctl asuser "$USER_ID" /usr/bin/sudo -H -u "$CONSOLE_USER" "$@"
   else
     "$@"
@@ -57,6 +69,9 @@ if ! as_user "$IME" --verify_input_sources "$@"; then
     fi
   fi
 fi
+
+# Do this only once, after TIS has finished publishing the new list.
+as_user "$HELPER" --reload-menu || echo "Genmai: could not reload the input menu." >&2
 
 if [ "$COMMAND_LINE_INSTALL" != "1" ]; then
   as_user /usr/bin/open -n "$APP/Contents/Resources/Genmai.app" --args --mode=welcome || true

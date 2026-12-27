@@ -10,7 +10,8 @@
 # Scripts (Tools/installer/*_template.sh with @@@...@@@ substituted, like build_tools/tweak_macinstaller_script.py;
 # the C++ preinstall removes /Applications/Mozc: n/a):
 #   preinstall   records an existing installation so upgrades preserve disabled input sources.
-#   postinstall  removes a development copy in the console user's ~/Library/Input Methods (same bundle id), kills
+#   postinstall  registers a system install as root before setting up the console user's input sources.
+#                Removes a development copy in the console user's ~/Library/Input Methods (same bundle id), kills
 #                the running input method (GenmaiIME, which hosts the converter in-process; the C++ kills
 #                GenmaiConverter) and runs `GenmaiIME --register_input_source` as the console user. No logout is
 #                required (distribution.xml); the input method restarts with the new bundle when next used.
@@ -98,6 +99,7 @@ if [[ ! -d $IME_BUNDLE/Contents/Resources/Uninstall$PRODUCT_NAME.app ]]; then
 fi
 # Also reject stale multi-architecture bundles passed with --skip-build.
 for binary in "$IME_BUNDLE/Contents/MacOS/GenmaiIME" \
+    "$IME_BUNDLE/Contents/Helpers/GenmaiInputSourceTool" \
     "$IME_BUNDLE/Contents/Resources/$PRODUCT_NAME.app/Contents/MacOS/$PRODUCT_NAME" \
     "$IME_BUNDLE/Contents/Resources/Uninstall$PRODUCT_NAME.app/Contents/MacOS/GenmaiUninstaller"; do
   if [[ $(lipo -archs "$binary") != arm64 ]]; then
@@ -108,7 +110,7 @@ done
 codesign --verify --strict --deep "$IME_BUNDLE"
 if (( RELEASE )); then
   # A reused (--skip-build) bundle must have been signed for distribution too.
-  for code in "$IME_BUNDLE" "$IME_BUNDLE/Contents/Resources/$PRODUCT_NAME.app" \
+  for code in "$IME_BUNDLE" "$IME_BUNDLE/Contents/Helpers/GenmaiInputSourceTool" "$IME_BUNDLE/Contents/Resources/$PRODUCT_NAME.app" \
       "$IME_BUNDLE/Contents/Resources/Uninstall$PRODUCT_NAME.app"; do
     info=$(codesign -dv --verbose=2 "$code" 2>&1)
     if [[ $info != *"Authority=Developer ID Application"* || $info != *"flags="*"runtime"* || $info != *"Timestamp="* ]]; then
@@ -149,6 +151,7 @@ if grep -q '@@@' "$WORK/scripts/preinstall" "$WORK/scripts/postinstall" "$WORK/d
 fi
 sh -n "$WORK/scripts/preinstall"
 sh -n "$WORK/scripts/postinstall"
+"$INSTALLER_SRC/test_postinstall.sh" "$WORK/scripts/postinstall" "$WORK/scripts/preinstall"
 xmllint --noout "$WORK/distribution.xml"
 
 echo "==> pkgbuild"
