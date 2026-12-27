@@ -24,6 +24,7 @@ let kUsage = """
     (no option)              run the input method (started by the system from Genmai.app)
     --register_input_source  register and enable the input source of this bundle, then exit
     --verify_input_sources   check enabled modes for this bundle, then exit
+    --welcome                offer setup on the next launch after a graphical install
     --update                 preserve existing input sources during installation
     --self_test              load the conversion engine, convert sample inputs, print timings, then exit
   """
@@ -222,10 +223,6 @@ func runInputMethod() -> Int32 {
       return 1
     }
   }
-  if arguments.contains("--register_input_source") {
-    _ = NSApplication.shared
-    return InputModeSetup.register(updating: arguments.contains("--update")) ? 0 : 1
-  }
   if arguments.contains("--verify_input_sources") {
     return InputModeSetup.verify(updating: arguments.contains("--update")) ? 0 : 1
   }
@@ -244,6 +241,13 @@ func runInputMethod() -> Int32 {
     return 1
   }
   SystemUtil.setUserProfileDirectory(profile.path)
+  if arguments.contains("--register_input_source") {
+    guard RunLevel.isValidClientRunLevel() else { return 1 }
+    _ = NSApplication.shared
+    let updating = arguments.contains("--update")
+    if !updating && arguments.contains("--welcome") { GenmaiWelcome.schedule() }
+    return InputModeSetup.register(updating: updating) ? 0 : 1
+  }
   if arguments.contains("--self_test") {
     Task { @MainActor in exit(await runSelfTest()) }
     RunLoop.main.run()
@@ -275,6 +279,8 @@ func runInputMethod() -> Int32 {
 
   if AIModelUpgrade.shouldOffer() {
     MacAppLauncher().openApp(mode: AppScreen.modelUpgrade.rawValue, extraArg: "", environment: [:])
+  } else if GenmaiWelcome.isPending() {
+    MacAppLauncher().openApp(mode: AppScreen.welcome.rawValue, extraArg: "", environment: [:])
   }
 
   // Not in Mozc: the daily update check (if enabled in the settings).

@@ -10,21 +10,14 @@
 # Scripts (Tools/installer/*_template.sh with @@@...@@@ substituted, like build_tools/tweak_macinstaller_script.py;
 # the C++ preinstall removes /Applications/Mozc: n/a):
 #   preinstall   records an existing installation so upgrades preserve disabled input sources.
-#   postinstall  registers a system install as root before setting up the console user's input sources.
-#                Removes a development copy in the console user's ~/Library/Input Methods (same bundle id), kills
-#                the running input method (GenmaiIME, which hosts the converter in-process; the C++ kills
-#                GenmaiConverter) and runs `GenmaiIME --register_input_source` as the console user. No logout is
-#                required (distribution.xml); the input method restarts with the new bundle when next used.
+#   postinstall  registers the input source once as the console user. Installer requests logout.
 # Not ported: /Library/LaunchAgents/org.mozc.inputmethod.Japanese.{Converter,Renderer}.plist. The C++ starts
 # mozc_server and mozc_renderer through launchd; the Swift IME runs both in-process, so there is nothing to
 # launch. The Qt ConfigDialog / DictionaryTool symlinks in /Applications/Mozc (TweakForProductbuild with Qt)
 # are n/a as well: the dialogs live in the Genmai app inside the input method bundle.
 #
-# As in build_package.py, the component plist from `pkgbuild --analyze` gets BundleOverwriteAction = "" so an
-# upgrade overwrites the bundle in place and keeps the input source registration (google/mozc#1439). In
-# addition BundleIsRelocatable is set to false: otherwise Installer would "upgrade" any other copy of a bundle
-# with the same identifier it finds (e.g. build/Genmai.app or ~/Library/Input Methods/Genmai.app) instead of
-# installing to /Library/Input Methods.
+# Replace the whole signed bundle on upgrade so obsolete nested helpers cannot survive.
+# Disable relocation so Installer does not change a development or per-user copy.
 #
 # Installer UI (not in Mozc): productbuild --resources gets Tools/installer/Resources ({en,ja}.lproj welcome /
 # conclusion pages, referenced by distribution.xml) plus background.tiff, the app icon (128 pt, 1x and 2x) made
@@ -99,7 +92,6 @@ if [[ ! -d $IME_BUNDLE/Contents/Resources/Uninstall$PRODUCT_NAME.app ]]; then
 fi
 # Also reject stale multi-architecture bundles passed with --skip-build.
 for binary in "$IME_BUNDLE/Contents/MacOS/GenmaiIME" \
-    "$IME_BUNDLE/Contents/Helpers/GenmaiInputSourceTool" \
     "$IME_BUNDLE/Contents/Resources/$PRODUCT_NAME.app/Contents/MacOS/$PRODUCT_NAME" \
     "$IME_BUNDLE/Contents/Resources/Uninstall$PRODUCT_NAME.app/Contents/MacOS/GenmaiUninstaller"; do
   if [[ $(lipo -archs "$binary") != arm64 ]]; then
@@ -110,7 +102,7 @@ done
 codesign --verify --strict --deep "$IME_BUNDLE"
 if (( RELEASE )); then
   # A reused (--skip-build) bundle must have been signed for distribution too.
-  for code in "$IME_BUNDLE" "$IME_BUNDLE/Contents/Helpers/GenmaiInputSourceTool" "$IME_BUNDLE/Contents/Resources/$PRODUCT_NAME.app" \
+  for code in "$IME_BUNDLE" "$IME_BUNDLE/Contents/Resources/$PRODUCT_NAME.app" \
       "$IME_BUNDLE/Contents/Resources/Uninstall$PRODUCT_NAME.app"; do
     info=$(codesign -dv --verbose=2 "$code" 2>&1)
     if [[ $info != *"Authority=Developer ID Application"* || $info != *"flags="*"runtime"* || $info != *"Timestamp="* ]]; then
@@ -119,6 +111,8 @@ if (( RELEASE )); then
     fi
   done
 fi
+BUILD_NUMBER=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$IME_BUNDLE/Contents/Info.plist")
+[[ $(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$IME_BUNDLE/Contents/Info.plist") == "$VERSION" ]]
 IME_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$IME_BUNDLE/Contents/Info.plist")
 if [[ $IME_ID != io.github.subdiox.genmai.inputmethod.Japanese ]]; then
   echo "error: unexpected bundle identifier $IME_ID in $IME_BUNDLE" >&2
@@ -136,6 +130,7 @@ substitute() {
   sed -e "s|@@@GENMAI_APP_NAME@@@|${APP_PATH:t}|g" \
       -e "s|@@@GENMAI_PACKAGE_NAME@@@|$PKG_NAME|g" \
       -e "s|@@@GENMAI_VERSION@@@|$VERSION|g" \
+      -e "s|@@@GENMAI_BUILD_NUMBER@@@|$BUILD_NUMBER|g" \
       -e "s|@@@HOST_ARCHITECTURES@@@|$HOST_ARCHITECTURES|g" \
       "$1"
 }
@@ -153,13 +148,14 @@ sh -n "$WORK/scripts/preinstall"
 sh -n "$WORK/scripts/postinstall"
 "$INSTALLER_SRC/test_postinstall.sh" "$WORK/scripts/postinstall" "$WORK/scripts/preinstall"
 xmllint --noout "$WORK/distribution.xml"
+[[ $(xmllint --xpath 'string(//pkg-ref[@onConclusion]/@onConclusion)' "$WORK/distribution.xml") == RequireLogout ]]
 
 echo "==> pkgbuild"
 COMPONENT_PLIST=$WORK/component.plist
 /usr/bin/pkgbuild --analyze --root "$WORK/root" "$COMPONENT_PLIST" >/dev/null
 count=0
 while /usr/libexec/PlistBuddy -c "Print :$count" "$COMPONENT_PLIST" >/dev/null 2>&1; do
-  /usr/libexec/PlistBuddy -c "Set :$count:BundleOverwriteAction ''" "$COMPONENT_PLIST"
+  /usr/libexec/PlistBuddy -c "Set :$count:BundleOverwriteAction upgrade" "$COMPONENT_PLIST"
   # Recent pkgbuild versions omit the key when it is false; Delete + Add works either way.
   /usr/libexec/PlistBuddy -c "Delete :$count:BundleIsRelocatable" "$COMPONENT_PLIST" >/dev/null 2>&1 || true
   /usr/libexec/PlistBuddy -c "Add :$count:BundleIsRelocatable bool false" "$COMPONENT_PLIST"

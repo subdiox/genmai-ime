@@ -380,7 +380,7 @@
           TableColumn(trDT("Category"), value: \.category) { row in
             CategoryCell(model: model, rowID: row.id, category: row.category)
           }
-          .width(min: 90, ideal: 110)
+          .width(min: 90, ideal: GUILanguage.current == .english ? 165 : 110)
           TableColumn(trDT("Comment"), value: \.comment) { row in
             EditableCell(model: model, rowID: row.id, column: .comment, text: row.comment)
           }
@@ -455,7 +455,7 @@
           })
       ) {
         ForEach(model.posList, id: \.self) { pos in
-          Text(verbatim: pos).tag(pos)
+          Text(verbatim: partOfSpeechLabel(pos)).tag(pos)
         }
       }
       .labelsHidden()
@@ -485,7 +485,7 @@
         }
         Menu(trDT("Change category to")) {
           ForEach(model.posList, id: \.self) { pos in
-            Button(pos) {
+            Button(partOfSpeechLabel(pos)) {
               model.selectedRowIDs = ids
               model.editPos(pos)
             }

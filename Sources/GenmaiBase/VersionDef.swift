@@ -7,7 +7,9 @@
 public enum VersionDef {
   /// The version of the product (genmai), shown in the About dialog, the bundle and the version rewriter. The
   /// values below are the upstream engine version the port follows.
-  public static let kProductVersion = "2.0.3"
+  public static let kProductVersion = "2.0.2"
+  /// Increment for each macOS distribution, including rebuilds of a published version.
+  public static let kMacBuildNumber = 5
   public static let kGenmaiVersion = "3.35.6354.101"
   public static let kGenmaiVersionMajor = 3
   public static let kGenmaiVersionMinor = 35

@@ -8,11 +8,7 @@ import Synchronization
 @MainActor
 enum GenmaiCLI {
   static func run(_ arguments: [String]) -> Never {
-    let japanese = GUILanguage.current == .japanese
-    let help =
-      japanese
-      ? "genmai model install    AI モデルをダウンロードし、準備完了後に AI 変換をオンにします。"
-      : "genmai model install    Download the model and turn on AI conversion when it is ready."
+    let help = "genmai model install    Download the model and turn on AI conversion when it is ready."
     switch arguments {
     case [], ["-h"], ["--help"], ["model", "--help"]:
       print(help)
@@ -23,7 +19,7 @@ enum GenmaiCLI {
       fail(help, status: EX_USAGE)
     }
     guard RunLevel.isValidClientRunLevel() else {
-      fail(japanese ? "sudo を付けずに実行してください。" : "Run this command without sudo.", status: EX_NOPERM)
+      fail("Run this command without sudo.", status: EX_NOPERM)
     }
 
     // Let the installer roll back an interrupted replacement, including while the IME prepares Core ML.
@@ -31,7 +27,7 @@ enum GenmaiCLI {
     let interrupt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
     let task = Task {
       let model = WelcomeModel(client: AppClient.shared)
-      print(WelcomeStrings.text(.checking))
+      print(WelcomeStrings.text(.checking, language: .english))
       let last = Mutex<Int64>(-1)
       do {
         try await model.installAndEnableAI { phase in
@@ -42,21 +38,21 @@ enum GenmaiCLI {
               defer { previous = step }
               return previous != step
             }
-            if changed { print(WelcomeStrings.text(.downloading), "\(step * 10)%") }
+            if changed { print(WelcomeStrings.text(.downloading, language: .english), "\(step * 10)%") }
           case .verifying:
-            print(japanese ? "ファイルを検証中…" : "Verifying files…")
+            print("Verifying files…")
           case .installing:
-            print(WelcomeStrings.text(.installing))
+            print(WelcomeStrings.text(.installing, language: .english))
           case .preparing:
-            print(WelcomeStrings.text(.preparing))
+            print(WelcomeStrings.text(.preparing, language: .english))
           }
         }
-        print(WelcomeStrings.text(.enabled))
+        print(WelcomeStrings.text(.enabled, language: .english))
         exit(0)
       } catch is CancellationError {
-        fail(japanese ? "インストールを中止しました。" : "Installation cancelled.", status: 130)
+        fail("Installation cancelled.", status: 130)
       } catch {
-        fail(String(format: WelcomeStrings.text(.failed), String(describing: error)), status: 1)
+        fail(String(format: WelcomeStrings.text(.failed, language: .english), String(describing: error)), status: 1)
       }
     }
     interrupt.setEventHandler { task.cancel() }

@@ -60,10 +60,10 @@ let kGenmaiJapaneseTranslations: [String: [String: String]] = [
     "Reset All Settings…": "すべての設定を初期値に戻す…",
     "Personalization data and input history are kept.": "学習データと入力履歴は残ります。",
     "Uninstall": "アンインストール",
-    "To update [ProductName] with Homebrew, run this command in Terminal.":
-      "[ProductName] を更新するには、ターミナルで次の Homebrew コマンドを実行してください。",
-    "To uninstall [ProductName] with Homebrew, run this command in Terminal.":
-      "[ProductName] をアンインストールするには、ターミナルで次の Homebrew コマンドを実行してください。",
+    "Run this command in Terminal to update [ProductName], then log out of macOS and log back in.":
+      "[ProductName] を更新するには、ターミナルで次のコマンドを実行し、macOS からログアウトして再度ログインしてください。",
+    "Run this command in Terminal to remove [ProductName], then log out of macOS and log back in.":
+      "[ProductName] を削除するには、ターミナルで次のコマンドを実行し、macOS からログアウトして再度ログインしてください。",
     "Copy": "コピー",
     "Copied": "コピー済み",
     "Copy failed": "コピー失敗",
@@ -112,7 +112,7 @@ let kGenmaiJapaneseTranslations: [String: [String: String]] = [
     "Emoticons": "顔文字",
     "Katakana to English": "カタカナ英語",
     "Postal codes": "郵便番号",
-    "Spelling correction (もしかして)": "「もしかして」変換",
+    "Spelling correction": "「もしかして」変換",
     "Calculator": "計算機",
     "Special numbers": "特殊数字",
     "Date and time": "日付と時刻",

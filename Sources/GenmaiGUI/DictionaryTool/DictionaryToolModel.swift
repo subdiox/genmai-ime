@@ -580,11 +580,12 @@ public final class DictionaryToolModel {
 
   /// Sorts the table (OnHeaderClicked); the view keeps the ascending/descending toggle state.
   public func sort(by column: Column, ascending: Bool) {
+    let language = GUILanguage.current
     func key(_ row: Row) -> String {
       switch column {
       case .reading: row.reading
       case .word: row.word
-      case .category: row.category
+      case .category: partOfSpeechLabel(row.category, language: language)
       case .comment: row.comment
       }
     }

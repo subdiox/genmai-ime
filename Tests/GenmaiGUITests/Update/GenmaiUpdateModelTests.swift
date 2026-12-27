@@ -111,6 +111,8 @@ import Testing
     }
     #expect(String(format: UpdateStrings.text(.available, language: .japanese), "0.2.0") == "Genmai 0.2.0 が利用可能です。")
     #expect(UpdateStrings.downloading(received: 0, total: 0, language: .japanese).hasPrefix("ダウンロード中… "))
+    #expect(UpdateStrings.text(.installed, language: .english).contains("Log out"))
+    #expect(UpdateStrings.text(.installed, language: .japanese).contains("ログアウト"))
     #expect(String(UpdateDialogView.notes("**new**").characters) == "new")
   }
 }

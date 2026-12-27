@@ -123,7 +123,7 @@ enum WordRegisterStrings {
           Section {
             Picker(tr(kUIContext, "Part of Speech"), selection: $model.posIndex) {
               ForEach(model.posList.indices, id: \.self) { index in
-                Text(verbatim: model.posList[index]).tag(index)
+                Text(verbatim: partOfSpeechLabel(model.posList[index])).tag(index)
               }
             }
             Picker(tr(kUIContext, "Dictionary"), selection: $model.dictionaryIndex) {

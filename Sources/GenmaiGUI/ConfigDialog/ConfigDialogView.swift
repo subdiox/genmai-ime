@@ -438,7 +438,7 @@
       ConfigToggle(label: settingsText("Emoji"), isOn: $values.useEmojiConversion)
       ConfigToggle(label: settingsText("Katakana to English"), isOn: $values.useT13nConversion)
       ConfigToggle(label: settingsText("Postal codes"), isOn: $values.useZipCodeConversion)
-      ConfigToggle(label: settingsText("Spelling correction (もしかして)"), isOn: $values.useSpellingCorrection)
+      ConfigToggle(label: settingsText("Spelling correction"), isOn: $values.useSpellingCorrection)
       ConfigToggle(label: settingsText("Calculator"), isOn: $values.useCalculator)
       ConfigToggle(label: settingsText("Special numbers"), isOn: $values.useNumberConversion)
       ConfigToggle(label: settingsText("Date and time"), isOn: $values.useDateConversion)

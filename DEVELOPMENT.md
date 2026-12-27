@@ -14,11 +14,14 @@ Run `Tools/make_ime_bundle.sh` to download the pinned dictionary, build `build/G
 conversion self-test. Run `Tools/make_installer_pkg.sh` for a local `build/Genmai.pkg`. The local package
 is unsigned by default. The macOS package targets arm64 only. See the [installation instructions](README.md#install-on-macos).
 
-For all-user installs the signed `GenmaiInputSourceTool` registers the system bundle as root.
-The console user handles mode selection and the input menu. The per-user installer skips the root step.
-The bundled uninstaller and Homebrew use the same helper to remove the system bundle and refresh the
-input source cache before the helper exits. Homebrew then forgets the package receipt.
-Run `Tools/installer/test_postinstall.sh` to test the install paths without changing macOS settings.
+The package requests logout through Installer’s `RequireLogout`. It registers the input source once
+as the console user without switching keyboards or restarting macOS services. A fresh graphical install
+schedules the welcome window for the next IME launch. Run `Tools/installer/test_postinstall.sh`
+to test install paths without changing macOS settings.
+
+Increment `kMacBuildNumber` in `VersionDef.swift` for each macOS distribution, even a rebuild of the
+same `kProductVersion`. The three macOS bundles use that number for `CFBundleVersion`. The cask also
+includes it in the download URL to avoid reusing a cached installer.
 
 ### Homebrew
 
@@ -31,7 +34,7 @@ correct checksum for distribution.
 `/Library/Input Methods` through the command-line installer. This requires administrator access.
 For a per-user installation, open `Genmai.pkg` directly and select **Install for me only**.
 
-Homebrew prints the optional `genmai model install` command. Each user runs it without `sudo` to download
+Homebrew and the CLI use English. After the logout reminder, Homebrew prints the optional `genmai model install` command. Each user runs it without `sudo` to download
 the model and enable AI conversion once Core ML is ready.
 The settings helper checks the system bundle path and the Genmai Caskroom receipt to show the update
 and removal commands. Keep the cask token `genmai` in sync with that check.

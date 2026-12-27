@@ -10,8 +10,10 @@
 
       var instruction: String {
         switch self {
-        case .upgrade: settingsText("To update [ProductName] with Homebrew, run this command in Terminal.")
-        case .uninstall: settingsText("To uninstall [ProductName] with Homebrew, run this command in Terminal.")
+        case .upgrade:
+          settingsText("Run this command in Terminal to update [ProductName], then log out of macOS and log back in.")
+        case .uninstall:
+          settingsText("Run this command in Terminal to remove [ProductName], then log out of macOS and log back in.")
         }
       }
 

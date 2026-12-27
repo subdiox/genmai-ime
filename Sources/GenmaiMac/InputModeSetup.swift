@@ -16,27 +16,20 @@ public enum InputModeSetup {
 
   static func configure(_ sources: SystemInputModes, updating: Bool) -> Bool {
     guard let before = sources.read() else { return false }
-    // A disabled parent on upgrade can be deliberate, too.
-    if updating { return true }
-    // A system registration can bring back an enabled Genmai while ABC is still
-    // selected. Keep the user's subset, but finish selecting a mode on install.
-    if !before.parentEnabled {
-      guard sources.perform(.enableParent), let state = sources.read(), state.parentEnabled else {
-        return false
-      }
-      for mode in GenmaiInputMode.allCases where !state.enabled.contains(mode) {
-        _ = sources.setEnabled(true, for: mode)
-      }
+    // Only enable a new source. Keep the active keyboard and any existing
+    // mode choices until the user selects Genmai after signing back in.
+    if updating || before.parentEnabled { return isValid(before, updating: updating) }
+    guard sources.perform(.enableParent), let state = sources.read(), state.parentEnabled else {
+      return false
     }
-    guard let after = sources.read(), after.parentEnabled,
-      let first = GenmaiInputMode.allCases.first(where: {
-        after.enabled.contains($0) && after.selectable.contains($0)
-      })
-    else { return false }
-    return after.selected != nil || sources.perform(.select(first))
+    for mode in GenmaiInputMode.allCases where !state.enabled.contains(mode) {
+      _ = sources.setEnabled(true, for: mode)
+    }
+    guard let after = sources.read() else { return false }
+    return isValid(after, updating: false)
   }
 
-  /// Check in a separate process, outside the registering process's TIS cache.
+  /// Optional diagnostic for use after logging back in.
   public static func verify(updating: Bool = false) -> Bool {
     guard let state = SystemInputModes.live.read() else { return false }
     print("Genmai enabled modes: \(state.enabled.count)/\(GenmaiInputMode.allCases.count)")

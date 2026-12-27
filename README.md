@@ -10,7 +10,8 @@ after 大学での. You can still select another candidate or register your own 
 
 ## Install on macOS
 
-Requires an Apple silicon Mac running macOS 15 or later.
+Requires an Apple silicon Mac running macOS 15 or later. Genmai supports English and Japanese.
+**Save your work before installing. You need to log out of macOS and log back in to finish setup.**
 
 ### Homebrew
 
@@ -27,16 +28,20 @@ from the [latest release](https://github.com/subdiox/genmai-ime/releases/latest)
 Choose **Install for me only** or install for all users with administrator access.
 Both installation methods use the same Developer ID signed, Apple-notarized package.
 
+### Replacing an earlier build of 2.0.2 or 2.0.3
+
+This release is **2.0.2 (build 5)**. To replace the original 2.0.2 or the withdrawn 2.0.3,
+run `brew update` followed by `brew reinstall --cask subdiox/tap/genmai`. For a direct installation,
+open the latest **Genmai.pkg** and choose the same destination. You can keep your existing AI model.
+
 ### Start typing
 
-Allow Genmai if macOS prompts you, then choose **Hiragana (Genmai)** from the input menu in the menu bar.
+Allow Genmai if macOS asks to add an input source. **Log out of macOS and log back in.**
+Choose **Hiragana (Genmai)** from the input menu in the menu bar.
 If Genmai is missing from the menu, open **System Settings → Keyboard**. Click **Edit…** next to
 **Input Sources**, then **+ → Japanese → Genmai → Add**.
 Choose which of the five modes appear in the input menu under **Genmai Settings → Input → Input modes**.
 Updates preserve the modes you selected.
-
-If System Settings or an open app still shows the old input sources after installation or removal,
-quit and reopen that app. If the list is still out of date, log out of macOS and back in.
 
 Select Genmai and open its settings from the input menu to change key bindings, suggestions or conversion behavior.
 
@@ -99,6 +104,9 @@ On Mac, open **Settings → Conversion** to control learning or clear personaliz
 | --- | --- | --- |
 | Update | `brew upgrade --cask genmai` | **Settings → Updates** |
 | Uninstall | `brew uninstall --cask genmai` | **Settings → General → Uninstall Genmai…** |
+
+**Log out of macOS and log back in after updating or uninstalling.** The input menu and open apps
+can keep using the previous version until you do.
 
 For Homebrew installations, the Updates and General panes show the corresponding command and a **Copy**
 button. Paste the command into Terminal to run it. Homebrew keeps your settings, user dictionary,

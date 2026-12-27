@@ -6,7 +6,6 @@
 import AppKit
 import Foundation
 import GenmaiBase
-import GenmaiInputSourceMaintenance
 import Testing
 
 @testable import GenmaiUninstaller
@@ -160,63 +159,25 @@ final class Counter {
     try install.makeBundle(
       "Library/Input Methods/Genmai.app", identifier: UninstallerLayout.kBundleIdentifier, home: true)
     let runner = FixedCommandRunner(.authorizationFailed)
-    var refreshed: [URL] = []
     let controller = UninstallerController(
-      uninstaller: Uninstaller(
-        layout: install.layout, runner: runner,
-        refreshUserSources: { bundle in
-          #expect(!FileManager.default.fileExists(atPath: bundle.path))
-          refreshed.append(bundle)
-        }), language: .english, icon: NSImage(),
+      uninstaller: Uninstaller(layout: install.layout, runner: runner), language: .english, icon: NSImage(),
       terminate: {})
     #expect(controller.items.map(\.kind) == [.userInputMethod])
     #expect(!controller.needsAuthorization)
     await controller.uninstall()
     #expect(controller.phase == .succeeded)
     #expect(runner.commands.isEmpty)
-    #expect(refreshed.map(\.path) == install.layout.manualInstallCandidates.map(\.path))
     #expect(!install.exists("Library/Input Methods/Genmai.app", home: true))
   }
 
-  @Test func systemRemovalRunsInstalledHelperWithNoUserPaths() throws {
+  @Test func neverFollowsALinkToAnotherGenmaiBundle() throws {
     let install = try FakeInstall()
     defer { install.remove() }
     try install.populate()
-    let relative = "Library/Input Methods/Genmai.app/" + InputSourceMaintenance.helper
-    try install.makeFile(relative)
-    let helper = install.url(relative)
-    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: helper.path)
-    let runner = FixedCommandRunner(.authorizationFailed)
-    let uninstaller = Uninstaller(layout: install.layout, runner: runner)
-    #expect(uninstaller.deleteFiles() == .authorizationFailed)
-    #expect(runner.commands == [Uninstaller.shellQuoted(helper.path) + " --remove-system"])
-    #expect(install.exists("Library/Input Methods/Genmai.app", home: true))
-  }
-
-  @Test func refreshRunsAfterRemovingOnlyTheGenmaiBundle() throws {
-    let install = try FakeInstall()
-    defer { install.remove() }
-    try install.populate()
-    let genmai = install.layout.inputMethodBundle
-    let mozc = install.url("Library/Input Methods/Mozc.app")
-    var refreshed: [URL] = []
-    func refresh(_ url: URL) {
-      #expect(!FileManager.default.fileExists(atPath: url.path))
-      refreshed.append(url)
-    }
-    #expect(throws: (any Error).self) {
-      try InputSourceMaintenance.removeBundle(at: mozc, refresh: refresh)
-    }
-    let link = install.url("Library/Input Methods/Link.app")
-    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: genmai)
-    #expect(throws: (any Error).self) {
-      try InputSourceMaintenance.removeBundle(at: link, refresh: refresh)
-    }
-    #expect(refreshed.isEmpty)
-    try InputSourceMaintenance.removeBundle(at: genmai, refresh: refresh)
-    #expect(refreshed == [genmai])
-    #expect(FileManager.default.fileExists(atPath: mozc.path))
-    #expect(install.exists("Library/Input Methods/Genmai.app", home: true))
+    let link = install.layout.inputMethodBundle
+    try FileManager.default.removeItem(at: link)
+    try FileManager.default.createSymbolicLink(at: link, withDestinationURL: install.layout.manualInstallCandidates[0])
+    #expect(install.layout.removeItems().map(\.kind) == [.userInputMethod])
   }
 
   @Test func deleteFilesRemovesThePortAndKeepsEverythingElse() throws {

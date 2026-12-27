@@ -160,8 +160,14 @@ import Testing
   @Test func markerFile() {
     let dir = TempDir()
     #expect(!GenmaiWelcome.wasShown(profile: dir.url.path))
+    #expect(!GenmaiWelcome.isPending(profile: dir.url.path))
+    GenmaiWelcome.schedule(profile: dir.url.path)
+    #expect(GenmaiWelcome.isPending(profile: dir.url.path))
     GenmaiWelcome.markShown(profile: dir.url.path)
     #expect(GenmaiWelcome.wasShown(profile: dir.url.path))
+    #expect(!GenmaiWelcome.isPending(profile: dir.url.path))
+    GenmaiWelcome.schedule(profile: dir.url.path)
+    #expect(!GenmaiWelcome.isPending(profile: dir.url.path))
   }
 
   @Test func strings() {

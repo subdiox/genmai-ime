@@ -1,11 +1,7 @@
-// The welcome window (app screen welcome; not part of Mozc). The installer opens it once after the first installation
-// (Tools/installer/postflight_template.sh): it says how to switch to Genmai and offers to turn on AI conversion,
-// which is off by default and needs the model (downloaded here like the settings' Download button). A marker file
-// in the user profile keeps it from showing again after updates.
+// A first-time graphical installation offers AI conversion on the next IME launch.
 
 #if os(macOS)
   import AppKit
-  import GenmaiBase
   import GenmaiClient
   import Observation
   import SwiftUI
@@ -73,24 +69,6 @@
     public static func text(_ key: Key, language: GUILanguage = .current) -> String {
       let table = language == .japanese ? japanese : english
       return GUIUtil.replaceString(table[key] ?? english[key] ?? "")
-    }
-  }
-
-  /// Whether the welcome window was shown (a marker file in the user profile).
-  public enum GenmaiWelcome {
-    public static let markerName = "welcome_shown"
-
-    public static func markerURL(profile: String = SystemUtil.getUserProfileDirectory()) -> URL {
-      URL(filePath: profile, directoryHint: .isDirectory).appending(path: markerName)
-    }
-
-    public static func wasShown(profile: String = SystemUtil.getUserProfileDirectory()) -> Bool {
-      FileManager.default.fileExists(atPath: markerURL(profile: profile).path)
-    }
-
-    public static func markShown(profile: String = SystemUtil.getUserProfileDirectory()) {
-      try? FileManager.default.createDirectory(atPath: profile, withIntermediateDirectories: true)
-      FileManager.default.createFile(atPath: markerURL(profile: profile).path, contents: Data())
     }
   }
 

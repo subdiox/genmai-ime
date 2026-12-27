@@ -1,12 +1,12 @@
 // Port of mozc/src/mac/Uninstaller/Uninstaller.{h,mm} (3.35.6354).
 //
-// The uninstaller asks for administrator rights for the system bundle, refreshes input sources after
-// removal, reports the result and offers to log out. The C++'s
+// The uninstaller asks for administrator rights, removes the installed files with `/bin/rm -rf` one path at a
+// time (stopping at the first failure), reports the result and offers to log out. The C++'s
 // +doUninstall: (delete, then one modal dialog per outcome) is UninstallerController's single-window flow.
 //
 // Deviations from C++:
 // - Privileges: like the C++, administrator rights come from Authorization Services (AuthorizationCopyRights
-//   with kAuthorizationRightExecute: the system's own dialog, which offers Touch ID) and the helper runs as root
+//   with kAuthorizationRightExecute: the system's own dialog, which offers Touch ID) and `/bin/rm` runs as root
 //   through AuthorizationExecuteWithPrivileges. That call has been deprecated since macOS 10.7 (Swift marks it
 //   unavailable, so it is looked up with dlsym); the only replacement is a privileged helper (SMAppService daemon
 //   + XPC) that the user first has to allow in System Settings › Login Items, far too heavy for a one-shot
@@ -35,7 +35,6 @@
 import AppKit
 import Foundation
 import GenmaiBase
-import GenmaiInputSourceMaintenance
 import Security
 
 /// Where the port's files are installed. `systemRoot` / `homeDirectory` exist so that tests can point the
@@ -150,6 +149,7 @@ struct UninstallerLayout: Sendable, Equatable {
 
   /// Reads CFBundleIdentifier from <bundle>/Contents/Info.plist (not through Bundle, which caches).
   static func bundleIdentifier(at bundle: URL) -> String? {
+    guard (try? bundle.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false else { return nil }
     let plist = bundle.appending(path: "Contents/Info.plist")
     guard let data = try? Data(contentsOf: plist),
       let dictionary = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
@@ -340,7 +340,6 @@ struct Uninstaller {
   var layout: UninstallerLayout
   var runner: any PrivilegedCommandRunner
   var logOut: @MainActor () -> Bool = { Uninstaller.requestLogOut() }
-  var refreshUserSources: (URL) -> Void = { _ in }
 
   /// Quotes `string` for /bin/sh.
   static func shellQuoted(_ string: String) -> String {
@@ -357,14 +356,7 @@ struct Uninstaller {
   func deleteFiles() -> PrivilegedCommandResult {
     let items = layout.removeItems()
     if let system = items.first(where: { $0.kind == .inputMethod }) {
-      // Only the fixed system bundle may supply a privileged helper. Keep
-      // the previous removal path for older bundles without the helper.
-      let helper = layout.inputMethodBundle.appending(path: InputSourceMaintenance.helper).path
-      let command =
-        FileManager.default.isExecutableFile(atPath: helper)
-        ? Self.shellQuoted(helper) + " --remove-system"
-        : Self.deleteCommand(for: [system.path])
-      let result = runner.run(command)
+      let result = runner.run(Self.deleteCommand(for: [system.path]))
       if result != .success {
         if case .failed(let message) = result {
           NSLog("Failed to remove path: %@", message)
@@ -374,8 +366,7 @@ struct Uninstaller {
     }
     for item in items where item.kind == .userInputMethod && FileManager.default.fileExists(atPath: item.path) {
       do {
-        try InputSourceMaintenance.removeBundle(
-          at: URL(fileURLWithPath: item.path, isDirectory: true), refresh: refreshUserSources)
+        try FileManager.default.removeItem(atPath: item.path)
       } catch {
         NSLog("Failed to remove path: %@", "\(error)")
         return .failed("\(error)")

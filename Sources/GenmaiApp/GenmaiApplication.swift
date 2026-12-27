@@ -103,8 +103,12 @@ struct GenmaiApplication: App {
       exit(0)
     }
     if mode == .welcome {
-      // Once per user: the installer opens it after every installation, updates included.
-      if GenmaiWelcome.wasShown() || AIModelUpgrade.shouldOffer() {
+      // A Homebrew install can replace a pending graphical installation.
+      if GenmaiPackageInstaller.managedByHomebrew || AIModelUpgrade.shouldOffer() {
+        GenmaiWelcome.markShown()
+        exit(0)
+      }
+      if GenmaiWelcome.wasShown() {
         exit(0)
       }
       GenmaiWelcome.markShown()

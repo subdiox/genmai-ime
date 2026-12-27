@@ -27,7 +27,8 @@ BUNDLE_ID=io.github.subdiox.genmai.inputmethod.Japanese.Uninstaller
 APP_NAME=Uninstall$PRODUCT_NAME
 OUT=$ROOT/build/$APP_NAME.app
 VERSION=$(sed -n 's/.*kProductVersion = "\(.*\)"/\1/p' "$ROOT/Sources/GenmaiBase/VersionDef.swift")
-SHORT_VERSION=$VERSION
+BUILD_NUMBER=$(sed -n 's/.*kMacBuildNumber = \([0-9]*\)$/\1/p' "$ROOT/Sources/GenmaiBase/VersionDef.swift")
+[[ -n "$BUILD_NUMBER" ]] || exit 1
 
 if [[ ! -f $UPSTREAM_SRC/mac/Uninstaller/Info.plist ]]; then
   echo "error: Mozc sources not found at $UPSTREAM_SRC (set UPSTREAM_SRC or run git submodule update --init)" >&2
@@ -45,7 +46,7 @@ mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources"
 sed -e "s|\${PRODUCT_NAME}|$APP_NAME|g" \
     -e "s|\${EXECUTABLE_NAME}|GenmaiUninstaller|g" \
     -e "s|\${PRODUCT_BUNDLE_IDENTIFIER}|$BUNDLE_ID|g" \
-    -e "s|\${CURRENT_PROJECT_VERSION}|$VERSION|g" \
+    -e "s|\${CURRENT_PROJECT_VERSION}|$BUILD_NUMBER|g" \
     "$UPSTREAM_SRC/mac/Uninstaller/Info.plist" >| "$OUT/Contents/Info.plist"
 PLIST=$OUT/Contents/Info.plist
 /usr/libexec/PlistBuddy -c "Delete :NSMainNibFile" "$PLIST"
@@ -53,7 +54,7 @@ PLIST=$OUT/Contents/Info.plist
 /usr/libexec/PlistBuddy -c "Add :LSHasLocalizedDisplayName bool true" "$PLIST"
 /usr/libexec/PlistBuddy -c "Add :NSHumanReadableCopyright string 'Copyright © 2026 subdiox'" "$PLIST"
 /usr/libexec/PlistBuddy -c "Add :CFBundleName string $APP_NAME" "$PLIST"
-/usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $SHORT_VERSION" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $VERSION" "$PLIST"
 /usr/libexec/PlistBuddy -c "Add :LSMinimumSystemVersion string 15.0" "$PLIST"
 /usr/libexec/PlistBuddy -c "Add :CFBundleIconName string genmai-uninstaller" "$PLIST"
 /usr/libexec/PlistBuddy -c "Add :CFBundleLocalizations array" "$PLIST"

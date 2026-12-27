@@ -79,8 +79,8 @@ struct UninstallerStrings: Sendable, Equatable {
   var succeededTitle: String { pick("Genmai Has Been Removed", "Genmaiを削除しました") }
   var succeededMessage: String {
     pick(
-      "If Genmai still appears in an app, reopen the app. If it persists, log out and back in.",
-      "Genmaiがまだ表示される場合は、そのアプリを開き直してください。表示が残る場合は、ログアウトして再度ログインしてください。")
+      "Log out to finish. Until then, apps that are already open may keep using Genmai.",
+      "ログアウトすると削除が完了します。それまでは、開いているアプリでGenmaiが使われ続けることがあります。")
   }
   var later: String { pick("Later", "後で") }
   var logOutNow: String { pick("Log Out Now", "今すぐログアウト") }

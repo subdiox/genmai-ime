@@ -62,7 +62,8 @@ DISPLAY_NAME_EN="Genmai"
 DISPLAY_NAME_JA="Genmai"
 INPUT_MODE_ANNOTATION="Genmai"
 VERSION=$(sed -n 's/.*kProductVersion = "\(.*\)"/\1/p' "$ROOT/Sources/GenmaiBase/VersionDef.swift")
-SHORT_VERSION=$VERSION
+BUILD_NUMBER=$(sed -n 's/.*kMacBuildNumber = \([0-9]*\)$/\1/p' "$ROOT/Sources/GenmaiBase/VersionDef.swift")
+[[ -n "$BUILD_NUMBER" ]] || exit 1
 COPYRIGHT="Copyright © 2026 subdiox"
 
 if [[ -z ${DATA_SET:-} ]]; then
@@ -81,7 +82,6 @@ fi
 
 echo "==> swift build -c $CONFIGURATION (GenmaiIME, GenmaiApp)"
 swift build --arch arm64 --package-path "$ROOT" --build-path "$BUILD_PATH" -c $CONFIGURATION --product GenmaiIME
-swift build --arch arm64 --package-path "$ROOT" --build-path "$BUILD_PATH" -c $CONFIGURATION --product GenmaiInputSourceTool
 # Swift Build can record the deployment target as the SDK in LC_BUILD_VERSION.
 # Link the settings app with the actual SDK version for native window chrome.
 SDK_VERSION=$(xcrun --sdk macosx --show-sdk-version)
@@ -91,15 +91,14 @@ BIN_DIR=$(swift build --arch arm64 --package-path "$ROOT" --build-path "$BUILD_P
 
 echo "==> assembling $OUT"
 rm -rf "$OUT"
-mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources" "$OUT/Contents/Helpers"
-cp "$BIN_DIR/GenmaiInputSourceTool" "$OUT/Contents/Helpers/"
+mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources"
 
 substitute() {
   sed -e "s|\${PRODUCT_NAME}|$PRODUCT_NAME|g" \
       -e "s|\${EXECUTABLE_NAME}|$2|g" \
       -e "s|\${PRODUCT_BUNDLE_IDENTIFIER}|$3|g" \
-      -e "s|\${CURRENT_PROJECT_VERSION}|$VERSION|g" \
-      -e "s|\${MARKETING_VERSION}|$SHORT_VERSION|g" \
+      -e "s|\${CURRENT_PROJECT_VERSION}|$BUILD_NUMBER|g" \
+      -e "s|\${MARKETING_VERSION}|$VERSION|g" \
       -e "s|\${GOOGLE_VERSIONINFO_FINDER}|$DISPLAY_NAME_EN $VERSION|g" \
       -e "s|\${GOOGLE_VERSIONINFO_ABOUT}|$COPYRIGHT|g" \
       -e "s|\${CF_BUNDLE_NAME_EN}|$DISPLAY_NAME_EN|g" \
@@ -115,6 +114,7 @@ substitute "$UPSTREAM_SRC/mac/Info.plist" GenmaiIME "$BUNDLE_ID" \
 # Group the five visible IMK modes under Genmai in the System Settings add/remove UI.
 # Keep every child ID and its menu icon, keyboard shortcuts and visibility intact.
 /usr/libexec/PlistBuddy -c "Add :ComponentInputModeDict:TISUnifiedUIForInputMethodEnabling bool true" "$OUT/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleDevelopmentRegion en" "$OUT/Contents/Info.plist"
 # The display name shown in the input menu.
 /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $DISPLAY_NAME_EN" "$OUT/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleName $DISPLAY_NAME_EN" "$OUT/Contents/Info.plist"
@@ -168,7 +168,7 @@ cat >| "$TOOL/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
-	<string>Japanese</string>
+	<string>en</string>
 	<key>CFBundleLocalizations</key>
 	<array>
 		<string>en</string>
@@ -191,9 +191,9 @@ cat >| "$TOOL/Contents/Info.plist" <<PLIST
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleVersion</key>
-	<string>$VERSION</string>
+	<string>$BUILD_NUMBER</string>
 	<key>CFBundleShortVersionString</key>
-	<string>$SHORT_VERSION</string>
+	<string>$VERSION</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>$COPYRIGHT</string>
 	<key>NSPrincipalClass</key>
@@ -218,7 +218,6 @@ else
   echo "==> codesign ($CODESIGN_IDENTITY)"
   CODESIGN_FLAGS=(--sign "$CODESIGN_IDENTITY" --options runtime --timestamp)
 fi
-codesign --force $CODESIGN_FLAGS --identifier "$BUNDLE_ID.InputSourceTool" "$OUT/Contents/Helpers/GenmaiInputSourceTool"
 codesign --force $CODESIGN_FLAGS "$TOOL"
 codesign --force $CODESIGN_FLAGS --entitlements "$ROOT/Tools/GenmaiIME.entitlements" "$OUT"
 codesign --verify --strict --deep "$OUT"

@@ -46,10 +46,10 @@ import Testing
     }
   }
 
-  @Test func freshInstallSelectsHiraganaAfterEnablingChildren() {
+  @Test func freshInstallEnablesChildrenWithoutSwitchingKeyboards() {
     let fake = Fake()
     #expect(InputModeSetup.configure(fake.sources, updating: false))
-    #expect(fake.actions == [.enableParent] + Mode.allCases.map(Action.enable) + [.select(.hiragana)])
+    #expect(fake.actions == [.enableParent] + Mode.allCases.map(Action.enable))
     #expect(InputModeSetup.isValid(fake.state, updating: false))
   }
 
@@ -57,24 +57,24 @@ import Testing
     let fake = Fake()
     fake.autoEnable = true
     #expect(InputModeSetup.configure(fake.sources, updating: false))
-    #expect(fake.actions == [.enableParent, .select(.hiragana)])
+    #expect(fake.actions == [.enableParent])
   }
 
-  @Test func registeredBeforeUserSetupSelectsHiraganaOnlyOnFreshInstall() {
+  @Test func reinstallKeepsTheActiveExternalInputSource() {
     let fake = Fake(enabled: [.hiragana, .roman])
     #expect(InputModeSetup.configure(fake.sources, updating: true))
     #expect(fake.actions.isEmpty)
     #expect(InputModeSetup.configure(fake.sources, updating: false))
-    #expect(fake.actions == [.select(.hiragana)])
+    #expect(fake.actions.isEmpty)
     #expect(fake.state.enabled == [.hiragana, .roman])
   }
 
-  @Test func neverSelectsUnavailableOrUnselectableMode() {
+  @Test func partialRegistrationDoesNotSelectAnyMode() {
     let fake = Fake()
     fake.ignored = [.hiragana]
     fake.state.selectable.remove(.katakana)
     #expect(InputModeSetup.configure(fake.sources, updating: false))
-    #expect(fake.actions.last == .select(.halfKana))
+    #expect(fake.state.selected == nil)
     let denied = Fake()
     denied.ignored = Set(Mode.allCases)
     #expect(!InputModeSetup.configure(denied.sources, updating: false))

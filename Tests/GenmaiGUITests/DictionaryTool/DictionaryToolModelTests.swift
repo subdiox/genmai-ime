@@ -27,6 +27,17 @@ import Testing
     model.setCell(id, .category, pos)
   }
 
+  @Test func localizedCategoriesKeepTheirDictionaryKeys() {
+    let categories = PosListProvider().getPosList()
+    let labels = categories.map { partOfSpeechLabel($0, language: .english) }
+    #expect(labels.allSatisfy { $0.utf8.allSatisfy { $0 < 128 } })
+    #expect(Set(labels).count == categories.count)
+    #expect(categories.map { partOfSpeechLabel($0, language: .japanese) } == categories)
+    #expect(partOfSpeechLabel("名詞", language: .english) == "Noun")
+    #expect(partOfSpeechLabel("抑制単語", language: .english) == "Excluded word")
+    #expect(partOfSpeechLabel("unknown", language: .english) == "unknown")
+  }
+
   @Test func firstLaunchCreatesDefaultDictionary() {
     withTempDictionaryFile { path in
       let (model, _) = makeModel(path)
