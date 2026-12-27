@@ -14,6 +14,22 @@ Run `Tools/make_ime_bundle.sh` to download the pinned dictionary, build `build/G
 conversion self-test. Run `Tools/make_installer_pkg.sh` for a local `build/Genmai.pkg`. The local package
 is unsigned by default. The macOS package targets arm64 only. See the [installation instructions](README.md#install-on-macos).
 
+### Homebrew
+
+The package build renders [the Genmai cask](Tools/homebrew/genmai.rb.in) to `build/homebrew/Casks/genmai.rb`.
+Run `brew ruby Tools/homebrew/test_cask.rb` to check the system package and CLI without installing anything.
+The cask points to the GitHub release. Only the cask generated from the final notarized package has the
+correct checksum for distribution.
+
+`brew install --cask subdiox/tap/genmai` installs Genmai for all users in
+`/Library/Input Methods` through the command-line installer. This requires administrator access.
+For a per-user installation, open `Genmai.pkg` directly and select **Install for me only**.
+
+Homebrew prints the optional `genmai model install` command. Each user runs it without `sudo` to download
+the model and enable AI conversion once Core ML is ready.
+The settings helper checks the system bundle path and the Genmai Caskroom receipt to show the update
+and removal commands. Keep the cask token `genmai` in sync with that check.
+
 ## iOS
 
 ```sh
@@ -49,7 +65,7 @@ array of accepted strings and optional `left_context`. Preserve the original ord
 accepted variants. Omit the unscored HardBench example.
 
 ```sh
-swift build -c release --product genmai-cli
+swift build -c release -Xswiftc -enable-testing --product genmai-cli
 export GENMAI_DATA_FILE="$PWD/Data/genmai_optimized.data"
 export GENMAI_MODEL_DIR="/path/to/installed/model"
 for mode in plain ai; do
@@ -125,8 +141,10 @@ version in [project.yml](iOS/project.yml). Commit and push, then publish a GitHu
 `vX.Y.Z` at that commit. Alternatively, use `Tools/make_release.sh --publish --notes <file>`.
 Publishing triggers the [release workflow](.github/workflows/release.yml), which calls the
 [CI job](.github/workflows/ci.yml). Once all checks pass, the same runner signs, notarizes and
-attaches `Genmai.pkg`. Pushes, pull requests and manual CI runs only run checks. Check the asset before announcing availability. Compatible model tags are
-published separately on Hugging Face.
+attaches `Genmai.pkg`. Publishing a draft that already contains the notarized `Genmai.pkg` skips the
+second build to preserve its checksum. Pushes, pull requests and manual CI runs only run checks.
+Verify the public asset against the generated cask before updating [the tap](https://github.com/subdiox/homebrew-tap).
+Compatible model tags are published separately on Hugging Face.
 
 ## Third-party notices
 

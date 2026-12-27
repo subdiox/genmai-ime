@@ -18,6 +18,20 @@ import Testing
     deinit { try? FileManager.default.removeItem(at: url) }
   }
 
+  @Test func failedSettingsSaveCanBeRetried() throws {
+    let dir = TempDir()
+    let parent = dir.url.appending(path: "missing")
+    let url = parent.appending(path: AIConversionSettings.fileName)
+    let model = ConfigDialogModel(client: ConfigDialogMockClient(), aiSettingsURL: url)
+    model.aiValues.candidateCount = 4
+    #expect(!model.accept())
+    #expect(model.hasPendingChanges)
+    #expect(model.pendingMessage?.kind == .critical)
+    try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+    #expect(model.accept())
+    #expect(AIConversionSettings.load(from: url).candidateCount == 4)
+  }
+
   @Test func loadsEditsAndSavesWithTheConfig() throws {
     let dir = TempDir()
     try AIConversionSettings(enabled: false, candidateCount: 3).save(to: dir.settings)

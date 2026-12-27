@@ -136,14 +136,14 @@ public final class ConfigHandlerImpl: Sendable {
     state.withLock { $0.config }
   }
 
-  func setConfig(_ input: Genmai_Config_Config) {
+  func setConfig(_ input: Genmai_Config_Config) -> Bool {
     state.withLock { state in
       let configHash = fingerprint(serialize(input))
 
       // If the wire format of config is identical to the one of the previously
       // stored config, skip updating.
       if state.configHash == configHash {
-        return
+        return true
       }
 
       var outputConfig = input
@@ -156,18 +156,18 @@ public final class ConfigHandlerImpl: Sendable {
       outputConfig.generalConfig.clearLastModifiedTime()
       let contentHash = fingerprint(serialize(outputConfig))
       if state.contentHash == contentHash {
-        return
+        return true
       }
-      state.contentHash = contentHash
 
       // Set metadata and update `config_hash_`.
       setMetaData(&outputConfig)
       let serialized = serialize(outputConfig)
+      guard ConfigFileStream.atomicUpdate(state.filename, serialized) else { return false }
+      state.contentHash = contentHash
       state.configHash = fingerprint(serialized)
 
-      ConfigFileStream.atomicUpdate(state.filename, serialized)
-
       state.config = outputConfig
+      return true
     }
   }
 
@@ -191,6 +191,9 @@ public final class ConfigHandlerImpl: Sendable {
       // we set default config when file is broken
       normalizeConfig(&inputConfig)
 
+      // Another process may have replaced the file since our last write.
+      state.configHash = 0
+      state.contentHash = 0
       state.config = inputConfig
     }
   }
@@ -243,7 +246,10 @@ public enum ConfigHandler {
   public static func getSharedConfig() -> Genmai_Config_Config { impl.getSharedConfig() }
 
   /// Sets config.
-  public static func setConfig(_ config: Genmai_Config_Config) { impl.setConfig(config) }
+  public static func setConfig(_ config: Genmai_Config_Config) { _ = impl.setConfig(config) }
+
+  /// Publish only after the profile file has been replaced successfully.
+  package static func saveConfig(_ config: Genmai_Config_Config) -> Bool { impl.setConfig(config) }
 
   /// Gets default config value.
   public static func getDefaultConfig(_ config: inout Genmai_Config_Config) {

@@ -81,6 +81,12 @@ public final class SessionHandlerBackend: SessionBackend {
       aiHook?.didEvaluate(input, nil)
       return nil
     }
+    if let aiHook,
+      command.output.hasConfig || input.type == .reload || input.type == .reloadAndWait
+        || input.type == .setRequest || input.type == .createSession
+    {
+      aiHook.updateAccess(handler.config, incognito: handler.request.isIncognitoMode)
+    }
     aiHook?.didEvaluate(input, command.output)
     return command.output
   }
@@ -107,7 +113,7 @@ public final class SessionHandlerBackend: SessionBackend {
   private func call(_ type: Input.CommandType) -> Bool {
     var input = Input()
     input.type = type
-    return evalCommand(input) != nil
+    return evalCommand(input)?.errorCode == .sessionSuccess
   }
 
   /// Re-reads the config file written by GenmaiApp and reloads the sessions, the user dictionary and the
@@ -126,8 +132,7 @@ public final class SessionHandlerBackend: SessionBackend {
   @discardableResult
   public func syncData() async -> Bool {
     guard call(.syncData) else { return false }
-    await engine?.wait()
-    return true
+    return await engine?.wait() ?? false
   }
 
   @discardableResult
@@ -137,9 +142,32 @@ public final class SessionHandlerBackend: SessionBackend {
   /// anything else reloads.
   public func handleToolCommand(_ command: String) {
     switch command {
+    case "pending_clear": processPendingClears()
     case "clear_user_history": clearUserHistory()
     case "clear_user_prediction": clearUserPrediction()
     default: reload()
+    }
+  }
+
+  private var clearing: Set<URL> = []
+
+  public func processPendingClears() {
+    guard isAvailable else { return }
+    let requests = ToolCommandQueue.pendingClears().filter { !clearing.contains($0.0) }
+    guard !requests.isEmpty else { return }
+    let kinds = Set(requests.map { $0.1 })
+    let done = kinds.filter { $0 == "clear_user_history" ? clearUserHistory() : clearUserPrediction() }
+    let files = requests.filter { done.contains($0.1) }.map { $0.0 }
+    guard !files.isEmpty else { return }
+    clearing.formUnion(files)
+    Task {
+      defer { clearing.subtract(files) }
+      guard await syncData() else { return }
+      for file in files {
+        do { try FileManager.default.removeItem(at: file) } catch {
+          GenmaiLog.error("Failed to acknowledge history removal: \(error)")
+        }
+      }
     }
   }
 

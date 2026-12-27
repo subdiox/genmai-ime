@@ -1,13 +1,37 @@
-// Not in Mozc. On iOS there is no DistributedNotificationCenter: the Genmai app and the keyboard extension are
-// separate processes that share only the app group container. The app queues its reload requests ("reload",
-// "clear_user_history", "clear_user_prediction") in `<profile>/tool_commands`, one per line, and the keyboard
-// takes them when it appears (the keyboard is never visible while the app changes its settings, except in the
-// app's own text fields, where the next appearance is soon enough).
+// The iOS app queues reloads for the next keyboard activation. On both platforms
+// a separate, durable request per history clear survives a stopped input method.
 
 import Foundation
 import GenmaiBase
 
 public enum ToolCommandQueue {
+  // A distributed notification is only a wakeup. Persist each destructive
+  // request until the engine processes it, including while the IME is stopped.
+  // Separate files avoid losing a later request during acknowledgement.
+  static func requestClear(_ command: String) -> Bool {
+    let directory = URL(fileURLWithPath: SystemUtil.getUserProfileDirectory(), isDirectory: true)
+    do {
+      let file = directory.appendingPathComponent(".pending-\(UUID().uuidString).clear")
+      try Data(command.utf8).write(to: file, options: .atomic)
+      return true
+    } catch {
+      GenmaiLog.error("Cannot queue history removal: \(error)")
+      return false
+    }
+  }
+
+  static func pendingClears() -> [(URL, String)] {
+    let directory = URL(fileURLWithPath: SystemUtil.getUserProfileDirectory(), isDirectory: true)
+    let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+    return files.compactMap { url in
+      guard url.lastPathComponent.hasPrefix(".pending-"), url.pathExtension == "clear",
+        let command = try? String(contentsOf: url, encoding: .utf8),
+        command == "clear_user_history" || command == "clear_user_prediction"
+      else { return nil }
+      return (url, command)
+    }
+  }
+
   static let fileName = "tool_commands"
 
   static var path: String { FileUtil.joinPath(SystemUtil.getUserProfileDirectory(), fileName) }

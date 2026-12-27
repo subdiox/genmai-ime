@@ -34,6 +34,12 @@ public protocol KeyboardTextDocument: AnyObject {
   func adjustTextPosition(byCharacterOffset offset: Int)
   /// The text before the cursor (nil if unknown), the left context of the AI conversion.
   var precedingText: String? { get }
+  /// A UIKit document proxy can start addressing another field without being replaced.
+  var documentIdentifier: UUID? { get }
+}
+
+extension KeyboardTextDocument {
+  public var documentIdentifier: UUID? { nil }
 }
 
 /// A candidate of the candidate bar.
@@ -63,7 +69,14 @@ public final class KeyboardController {
   public private(set) var togglingKey: String?
 
   @ObservationIgnored public let engine: IosEngine
-  @ObservationIgnored public weak var document: (any KeyboardTextDocument)?
+  @ObservationIgnored public weak var document: (any KeyboardTextDocument)? {
+    willSet {
+      if document !== newValue, document != nil { documentChangedExternally() }
+    }
+    didSet { activeDocumentID = document?.documentIdentifier }
+  }
+  @ObservationIgnored private var activeDocumentID: UUID?
+  @ObservationIgnored private var conversionGeneration = 0
   /// The marked text last set in the document and its cursor (in characters).
   @ObservationIgnored private var markedText = ""
   @ObservationIgnored private var markedCursor = 0
@@ -94,6 +107,7 @@ public final class KeyboardController {
   /// Called when the keyboard appears: runs the commands the Genmai app queued, applies `settings` and the
   /// config, and creates the session (once).
   public func activate(settings: KeyboardSettings) {
+    engine.backend.processPendingClears()
     for command in ToolCommandQueue.take() {
       engine.backend.handleToolCommand(command)
     }
@@ -116,9 +130,39 @@ public final class KeyboardController {
 
   /// Called when the keyboard disappears: commits the composition and writes the learning data.
   public func deactivate() async {
+    await beginDeactivation().value
+  }
+
+  /// Finish input while the old text document is still active. Only persistence can wait.
+  public func beginDeactivation() -> Task<Void, Never> {
     commitComposition()
     isActive = false
-    await engine.backend.syncData()
+    return Task { [backend = engine.backend] in await backend.syncData() }
+  }
+
+  /// When UIKit has already switched its proxy the previous field is no longer addressable.
+  /// Reset only local state. Even clearing marked text would edit the new field.
+  @discardableResult
+  public func checkDocument() -> Bool {
+    let identifier = document?.documentIdentifier
+    guard identifier != activeDocumentID else { return false }
+    activeDocumentID = identifier
+    conversionGeneration += 1
+    queued.removeAll()
+    isWaitingForAI = false
+    outputGeneration += 1
+    suggestionRefresh?.cancel()
+    candidates.removeAll()
+    focusedCandidateID = nil
+    preedit = ""
+    markedText = ""
+    markedCursor = 0
+    isToggling = false
+    togglingKey = nil
+    engine.precedingText = nil
+    var command = Genmai_Commands_Command()
+    engine.resetContext(&command)
+    return true
   }
 
   /// The keyboard moved to another text field (or came back): the composition is committed and the context
@@ -133,6 +177,7 @@ public final class KeyboardController {
 
   /// A character key (its tap or flick text).
   public func input(_ text: String) {
+    checkDocument()
     run { self.performInput(text) }
   }
 
@@ -157,14 +202,15 @@ public final class KeyboardController {
   }
 
   public func perform(_ function: KeyboardFunction) {
+    checkDocument()
     if function == .space, isComposing, !isWaitingForAI, let wait = conversionWait() {
       // the conversion key: the AI result is awaited first (the keys typed meanwhile wait behind it)
       isWaitingForAI = true
-      Task {
+      let generation = conversionGeneration
+      Task { [weak self] in
         await wait.value
-        self.isWaitingForAI = false
-        self.performFunction(.space)
-        self.drainQueue()
+        guard let self, generation == self.conversionGeneration, !self.checkDocument() else { return }
+        self.finishPendingConversion()
       }
       return
     }
@@ -222,6 +268,7 @@ public final class KeyboardController {
 
   /// Commits the candidate `id` of the candidate bar.
   public func selectCandidate(_ id: Int32) {
+    guard !checkDocument() else { return }
     run {
       var command = Genmai_Commands_Command()
       if self.engine.submitCandidate(id, &command) {
@@ -239,6 +286,14 @@ public final class KeyboardController {
     } else {
       action()
     }
+  }
+
+  private func finishPendingConversion() {
+    guard isWaitingForAI else { return }
+    conversionGeneration += 1
+    isWaitingForAI = false
+    performFunction(.space)
+    drainQueue()
   }
 
   private func drainQueue() {
@@ -265,7 +320,9 @@ public final class KeyboardController {
     let generation = outputGeneration
     suggestionRefresh = Task { [weak self] in
       let changed = await update.value
-      guard let self, !Task.isCancelled, generation == self.outputGeneration, !self.isWaitingForAI else { return }
+      guard let self, !Task.isCancelled, generation == self.outputGeneration, !self.isWaitingForAI,
+        !self.checkDocument()
+      else { return }
       guard changed, let refreshed = self.engine.refreshSuggestion(cursor: output.preedit.cursor),
         refreshed.consumed, !refreshed.hasResult
       else {
@@ -295,9 +352,12 @@ public final class KeyboardController {
 
   /// Commits the composition as it is shown (SUBMIT).
   public func commitComposition() {
+    guard !checkDocument() else { return }
+    finishPendingConversion()
+    suggestionRefresh?.cancel()
+    outputGeneration += 1
     isToggling = false
     togglingKey = nil
-    queued.removeAll()
     guard isComposing else { return }
     var command = Genmai_Commands_Command()
     if engine.submit(&command) {

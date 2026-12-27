@@ -725,24 +725,38 @@ public final class DictionaryToolModel {
     return status
   }
 
-  /// The window is closing (closeEvent).
-  public func close() {
-    guard availability == .available else { return }
-    syncToStorage()
-    let status = saveAndReloadServer()
-    if (status as? StatusError)?.code == .resourceExhausted {
-      showMessage(
-        .warning,
-        dtText(.dictionaryTooLarge))
-    }
+  private var closed = false
+
+  /// Keep the lock and edited entries available for a retry if saving fails.
+  @discardableResult
+  public func close() -> Bool {
+    guard saveChanges() else { return false }
+    discardAndClose()
+    return true
+  }
+
+  func discardAndClose() {
+    guard !closed, availability == .available else { return }
+    closed = true
     storage.unlock()
   }
 
-  /// The application was deactivated (OnDeactivate): save so that the IME can reload.
-  public func onDeactivate() {
-    guard availability == .available else { return }
+  private func saveChanges() -> Bool {
+    guard !closed, availability == .available else { return true }
     syncToStorage()
-    saveAndReloadServer()
+    guard let error = saveAndReloadServer() else { return true }
+    if (error as? StatusError)?.code == .resourceExhausted {
+      // The size warning is returned after the file has been replaced.
+      showMessage(.warning, dtText(.dictionaryTooLarge))
+      return true
+    }
+    modified = true
+    showMessage(.critical, dtText(.saveFailed))
+    return false
+  }
+
+  public func onDeactivate() {
+    _ = saveChanges()
   }
 
   // MARK: - Messages

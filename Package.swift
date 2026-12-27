@@ -85,7 +85,10 @@ let package = Package(
     ),
     .target(
       name: "GenmaiGUI",
-      dependencies: ["GenmaiBase", "GenmaiProtocol", "GenmaiCore", "GenmaiSession", "GenmaiClient"],
+      dependencies: [
+        "GenmaiBase", "GenmaiProtocol", "GenmaiCore", "GenmaiSession", "GenmaiClient",
+        .target(name: "GenmaiMacObjC", condition: .when(platforms: [.macOS])),
+      ],
       swiftSettings: swiftSettings
     ),
     .target(name: "GenmaiMacObjC", path: "Sources/GenmaiMacObjC"),

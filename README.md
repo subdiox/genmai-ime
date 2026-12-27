@@ -12,21 +12,41 @@ after 大学での. You can still select another candidate or register your own 
 
 Requires an Apple silicon Mac running macOS 15 or later.
 
-1. Download [Genmai.pkg](https://github.com/subdiox/genmai-ime/releases/latest/download/Genmai.pkg)
-   from the [latest release](https://github.com/subdiox/genmai-ime/releases/latest) and open it.
-   The package is signed with Developer ID and notarized by Apple.
-2. Choose **Install for me only** or install for all users with administrator access.
-3. Allow Genmai if macOS prompts you, then choose **Hiragana (Genmai)** from the input menu in the menu bar.
+### Homebrew
 
+Install Genmai for all users with administrator access using the [Genmai tap](https://github.com/subdiox/homebrew-tap).
+
+```sh
+brew install --cask subdiox/tap/genmai
+```
+
+### Package installer
+
+Download [Genmai.pkg](https://github.com/subdiox/genmai-ime/releases/latest/download/Genmai.pkg)
+from the [latest release](https://github.com/subdiox/genmai-ime/releases/latest) and open it.
+Choose **Install for me only** or install for all users with administrator access.
+Both installation methods use the same Developer ID signed, Apple-notarized package.
+
+### Start typing
+
+Allow Genmai if macOS prompts you, then choose **Hiragana (Genmai)** from the input menu in the menu bar.
 If Genmai is missing from the menu, open **System Settings → Keyboard**. Click **Edit…** next to
-**Input Sources**, then **+ → Japanese → Genmai**. Add one Genmai mode and select it once.
-Genmai enables all five modes in the macOS input source list on first use.
+**Input Sources**, then **+ → Japanese → Genmai → Add**.
+Choose which of the five modes appear in the input menu under **Genmai Settings → Input → Input modes**.
+Updates preserve the modes you selected.
 
 Select Genmai and open its settings from the input menu to change key bindings, suggestions or conversion behavior.
 
 ## Enable AI conversion
 
-AI conversion is off by default. To try it on Mac, open **Genmai Settings → AI**.
+AI conversion is off by default. If you installed with Homebrew, run the following command without
+`sudo` to download the model for your account and turn on AI conversion after setup.
+
+```sh
+genmai model install
+```
+
+You can also use **Genmai Settings → AI** with either installation method.
 
 1. Click **Download** to get the Core ML edition of [Genmai 90M v2.1.2](https://huggingface.co/subdiox/genmai-90M/tree/v2.1.2-coreml) from Hugging Face.
    The download is 98.49 MB. Setup expands the model to about 183 MB and can take over a minute.
@@ -45,15 +65,15 @@ using dictionary conversion and download the model later in **Settings → AI**.
 
 ## Benchmarks
 
-Genmai 2.0.1 with Genmai 90M v2.1.2 INT8 on an Apple M4 Pro running macOS 27.3.
+Genmai 2.0.2 with Genmai 90M v2.1.2 INT8 on an Apple M4 Pro running macOS 27.3.
 Top-1 accuracy counts exact matches between the first candidate and any accepted answer.
 
 | Benchmark | AI | Top-1 accuracy | Median | P95 | Peak memory |
 |:---|:---:|---:|---:|---:|---:|
-| [AJIMEE](https://github.com/azooKey/AJIMEE-Bench) · JWTD_v2/v1 | Off | 57.0% (114/200) | 5.31 ms | 19.27 ms | 17.5 MiB |
-| AJIMEE | On | **94.5%** (189/200) | 25.73 ms | 108.31 ms | 88.8 MiB |
-| [HardBench](https://github.com/fangquinlan/KanaKanji-HardBench) · AFH-400 v3.3 | Off | 29.5% (118/400) | 1.04 ms | 2.51 ms | 12.4 MiB |
-| HardBench | On | **83.5%** (334/400) | 25.11 ms | 58.84 ms | 66.2 MiB |
+| [AJIMEE](https://github.com/azooKey/AJIMEE-Bench) · JWTD_v2/v1 | Off | 57.0% (114/200) | 6.27 ms | 23.10 ms | 16.5 MiB |
+| AJIMEE | On | **94.5%** (189/200) | 26.34 ms | 105.72 ms | 92.1 MiB |
+| [HardBench](https://github.com/fangquinlan/KanaKanji-HardBench) · AFH-400 v3.3 | Off | 29.5% (118/400) | 1.16 ms | 2.67 ms | 12.8 MiB |
+| HardBench | On | **83.5%** (334/400) | 25.57 ms | 58.61 ms | 82.4 MiB |
 
 The CLI uses the IME session engine and presses Space immediately after entering each reading.
 Times measure the wait from Space to candidates, excluding model setup and UI rendering.
@@ -72,9 +92,14 @@ On Mac, open **Settings → Conversion** to control learning or clear personaliz
 
 ## Updates and removal on macOS
 
-- **Settings → Updates** lets you check for new versions and manage automatic update checks.
-- **Settings → General → Uninstall Genmai…** lets you choose which settings, dictionaries, learning data
-  and model files to remove.
+| Action | Homebrew | Package installer |
+| --- | --- | --- |
+| Update | `brew upgrade --cask genmai` | **Settings → Updates** |
+| Uninstall | `brew uninstall --cask genmai` | **Settings → General → Uninstall Genmai…** |
+
+For Homebrew installations, the Updates and General panes show the corresponding command and a **Copy**
+button. Paste the command into Terminal to run it. Homebrew keeps your settings, user dictionary,
+learning data and AI model when you uninstall. The package uninstaller lets you choose which data to remove.
 
 ## Development and credits
 

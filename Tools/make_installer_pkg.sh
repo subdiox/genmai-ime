@@ -9,6 +9,7 @@
 # the C++ (/Applications/Mozc/UninstallMozc.app) nothing is installed into /Applications.
 # Scripts (Tools/installer/*_template.sh with @@@...@@@ substituted, like build_tools/tweak_macinstaller_script.py;
 # the C++ preinstall removes /Applications/Mozc: n/a):
+#   preinstall   records an existing installation so upgrades preserve disabled input sources.
 #   postinstall  removes a development copy in the console user's ~/Library/Input Methods (same bundle id), kills
 #                the running input method (GenmaiIME, which hosts the converter in-process; the C++ kills
 #                GenmaiConverter) and runs `GenmaiIME --register_input_source` as the console user. No logout is
@@ -138,13 +139,15 @@ substitute() {
 }
 # hostArchitectures: match the verified input method binary.
 HOST_ARCHITECTURES=$(lipo -archs "$IME_BUNDLE/Contents/MacOS/GenmaiIME" | tr ' ' ',')
+substitute "$INSTALLER_SRC/preflight_template.sh" >| "$WORK/scripts/preinstall"
 substitute "$INSTALLER_SRC/postflight_template.sh" >| "$WORK/scripts/postinstall"
-chmod 755 "$WORK/scripts/postinstall"
+chmod 755 "$WORK/scripts/preinstall" "$WORK/scripts/postinstall"
 substitute "$INSTALLER_SRC/distribution.xml" >| "$WORK/distribution.xml"
-if grep -q '@@@' "$WORK/scripts/postinstall" "$WORK/distribution.xml"; then
+if grep -q '@@@' "$WORK/scripts/preinstall" "$WORK/scripts/postinstall" "$WORK/distribution.xml"; then
   echo "error: a @@@...@@@ placeholder was not replaced" >&2
   exit 1
 fi
+sh -n "$WORK/scripts/preinstall"
 sh -n "$WORK/scripts/postinstall"
 xmllint --noout "$WORK/distribution.xml"
 
@@ -210,6 +213,13 @@ if (( RELEASE )); then
   xcrun stapler validate "$OUT"
   spctl --assess --type install -vv "$OUT"
 fi
+
+# Stapling changes the package bytes. Compute the cask's checksum only on the final file.
+CASK=$BUILD_DIR/homebrew/Casks/genmai.rb
+mkdir -p "${CASK:h}"
+SHA256=$(/usr/bin/shasum -a 256 "$OUT" | awk '{print $1}')
+substitute "$ROOT/Tools/homebrew/genmai.rb.in" | sed "s|@@@GENMAI_SHA256@@@|$SHA256|g" >| "$CASK"
+echo "==> Homebrew cask: $CASK"
 
 echo "==> done: $OUT"
 pkgutil --check-signature "$OUT" || true

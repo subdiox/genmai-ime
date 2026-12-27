@@ -40,6 +40,23 @@ import Testing
     }
   }
 
+  @Test func failedDictionarySaveKeepsEntriesForRetry() {
+    withTempDictionaryFile { path in
+      let (model, _) = makeModel(path)
+      fillRow(model, "しけん", "試験")
+      let temporary = path + ".tmp"
+      try? FileManager.default.createDirectory(atPath: temporary, withIntermediateDirectories: false)
+      model.onDeactivate()
+      #expect(model.pendingMessage?.kind == .critical)
+      #expect(!model.close())
+      try? FileManager.default.removeItem(atPath: temporary)
+      #expect(model.close())
+      let reloaded = UserDictionaryStorage(path)
+      try? reloaded.load()
+      #expect(reloaded.proto.dictionaries.first?.entries.first?.value == "試験")
+    }
+  }
+
   @Test func lockedStorageIsUnavailable() {
     withTempDictionaryFile { path in
       let other = UserDictionaryStorage(path)

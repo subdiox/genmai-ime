@@ -3,6 +3,24 @@
 
 import SwiftUI
 
+#if os(macOS)
+  import AppKit
+
+  extension GUIMessage {
+    /// The SwiftUI alert presenter has already disappeared when the window closes.
+    @MainActor func retrySavingOnClose() -> Bool {
+      let alert = NSAlert()
+      alert.alertStyle = .critical
+      alert.messageText = title
+      alert.informativeText = text
+      let japanese = GUILanguage.current == .japanese
+      alert.addButton(withTitle: japanese ? "再試行" : "Retry")
+      alert.addButton(withTitle: japanese ? "変更を破棄" : "Discard Changes").hasDestructiveAction = true
+      return alert.runModal() != .alertSecondButtonReturn
+    }
+  }
+#endif
+
 /// Closes the window hosting the dialog. The host (GenmaiApp) installs it; `QDialog::accept/reject` map to it.
 public struct CloseDialogAction: Sendable {
   private let action: @MainActor @Sendable () -> Void

@@ -4,7 +4,7 @@
 # The C++ kills the running GenmaiConverter (launched on demand by its LaunchAgent) so that the next key press
 # starts the new server. In the Swift port the converter runs inside the input method process (GenmaiIME), so
 # that process is killed instead; macOS relaunches the input method from the new bundle when it is next used.
-# Then the input source is registered (and enabled / selected if it is not enabled yet) for the console user,
+# Then the input source is registered (and enabled / selected on a new installation) for the console user,
 # like the C++ (`Mozc --register_input_source`; here GenmaiIME, see Sources/GenmaiIME/main.swift).
 #
 # Not in Mozc: the package installs either for all users (/Library/Input Methods, run as root) or only for the
@@ -31,24 +31,28 @@ as_user() {
   fi
 }
 
+# Pass the same policy to registration, retries and the fresh-process check.
+set --
+if [ -f "$(dirname "$0")/genmai-upgrade" ]; then set -- --update; fi
 if [ -z "$DESTINATION" ] && [ -n "$CONSOLE_USER" ] && [ "$CONSOLE_USER" != "root" ]; then
   USER_HOME=`/usr/bin/dscl . -read "/Users/$CONSOLE_USER" NFSHomeDirectory 2>/dev/null | /usr/bin/awk '{print $2}'`
   if [ -n "$USER_HOME" ] && [ -d "$USER_HOME/Library/Input Methods/@@@GENMAI_APP_NAME@@@" ]; then
+    set -- --update
     /bin/rm -rf "$USER_HOME/Library/Input Methods/@@@GENMAI_APP_NAME@@@"
   fi
 fi
 as_user /usr/bin/killall GenmaiIME > /dev/null 2>&1 || true
 
 IME="$APP/Contents/MacOS/GenmaiIME"
-as_user "$IME" --register_input_source
+as_user "$IME" --register_input_source "$@"
 # Allow Launch Services to publish the bundle. Retry only the verification
 # first, so a delayed registration does not cause repeated permission prompts.
-if ! as_user "$IME" --verify_input_sources; then
+if ! as_user "$IME" --verify_input_sources "$@"; then
   /bin/sleep 1
-  if ! as_user "$IME" --verify_input_sources; then
-    as_user "$IME" --register_input_source
+  if ! as_user "$IME" --verify_input_sources "$@"; then
+    as_user "$IME" --register_input_source "$@"
     /bin/sleep 1
-    if ! as_user "$IME" --verify_input_sources; then
+    if ! as_user "$IME" --verify_input_sources "$@"; then
       echo "Genmai: input sources incomplete. Check System Settings > Keyboard > Input Sources." >&2
     fi
   fi

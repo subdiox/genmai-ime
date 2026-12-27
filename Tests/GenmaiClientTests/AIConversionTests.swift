@@ -256,9 +256,8 @@ func conversionRequest() -> ConversionRequest {
     #expect(outcome.replacedTop)
     #expect(!outcome.resized)
     #expect(tops(segments) == ["橋を", "渡り始めた"])
-    #expect(outcome.aiSegments.map(\.value) == ["橋を", "渡り始めた"])
-    // Committing the AI's choice teaches Mozc like a user reranking.
-    #expect(segments.conversionSegment(0).candidate(0).attributes & Attribute.reranked != 0)
+    // Only a deliberate change of candidate is a reranking.
+    #expect(segments.conversionSegment(0).candidate(0).attributes & Attribute.reranked == 0)
     #expect(segments.conversionSegment(0).candidate(0).description == "AI")
     // Mozc's former tops stay reachable.
     #expect(segments.conversionSegment(0).candidate(1).value == "箸を")
@@ -342,25 +341,23 @@ func conversionRequest() -> ConversionRequest {
     #expect(segments.conversionSegmentsSize == 1)
   }
 
-  @Test func aiWinsOverLearnedSegments() {
+  @Test func explicitPreferenceWinsOverAI() {
     let segments = makeSegments([("はしを", ["箸を", "橋を"]), ("わたる", ["渡る"])])
     segments.mutableConversionSegment(0).mutableCandidate(0).attributes |= Attribute.userSegmentHistoryRewriter
     let outcome = AIConversionMerger.apply(
       ["橋を渡る", "箸を渡る"], to: segments, request: conversionRequest(), converter: ResizingConverterStub(),
       maxCandidates: 5)
-    #expect(outcome.keptLearned == 0)
-    #expect(tops(segments) == ["橋を", "渡る"])
-    // The learned top stays right below the AI's.
-    #expect(segments.conversionSegment(0).candidate(1).value == "箸を")
+    #expect(outcome.keptLearned == 1)
+    #expect(tops(segments) == ["箸を", "渡る"])
   }
 
-  @Test func rejectedAITextsDoNotOverrideGenmai() {
+  @Test func suppressedPiecesCannotBeReinserted() {
     let segments = makeSegments([("はしを", ["箸を", "橋を"]), ("わたる", ["渡る"])])
     let outcome = AIConversionMerger.apply(
       ["橋を渡る"], to: segments, request: conversionRequest(), converter: ResizingConverterStub(),
-      maxCandidates: 5, rejected: { $0 == AIConversionMerger.Piece(key: "はしを", value: "橋を") })
-    #expect(outcome.keptLearned == 1)
-    #expect(outcome.aiSegments.isEmpty)
+      maxCandidates: 5, allows: { $0 != "はしを" || $1 != "橋を" })
+    #expect(outcome.keptLearned == 0)
+    #expect(!outcome.replacedTop)
     #expect(tops(segments) == ["箸を", "渡る"])
   }
 
@@ -374,7 +371,7 @@ func conversionRequest() -> ConversionRequest {
       ["春樹が来た"], to: segments, request: conversionRequest(), converter: ResizingConverterStub(),
       maxCandidates: 5)
     #expect(outcome.keptUserWords == 1)
-    #expect(outcome.aiSegments.isEmpty)
+    #expect(!outcome.replacedTop)
     #expect(tops(segments) == ["陽稀が", "来た"])
 
     // An AI text with the user's word is used.
@@ -726,6 +723,9 @@ final class SessionDriver {
   init(_ backend: SessionHandlerBackend) {
     self.backend = backend
     client = InProcessClient.make(backend: backend)
+    var capability = Genmai_Commands_Capability()
+    capability.textDeletion = .deletePrecedingText
+    client.setClientCapability(capability)
     var on = KeyEvent()
     on.specialKey = .on
     on.mode = .hiragana
@@ -846,6 +846,17 @@ struct AIConversionHookTests {
       _ = ai.special(.enter)
       let after = try #require(advice.candidates("はしをわたる").first { $0.text == "橋をわたる" }?.cost)
       #expect(after < (before ?? Int.max))
+      var config = ConfigHandler.defaultConfig()
+      config.historyLearningLevel = .readOnly
+      #expect(ai.client.setConfig(config))
+      await hook.waitForReadingCheck()
+      let readOnly = await fake.lock.withLock { $0.advice }?.value
+      #expect(readOnly?.candidates("はしをわたる").first { $0.text == "橋をわたる" }?.cost == after)
+      config.historyLearningLevel = .noHistory
+      #expect(ai.client.setConfig(config))
+      await hook.waitForReadingCheck()
+      let disabled = await fake.lock.withLock { $0.advice }?.value
+      #expect(disabled?.candidates("はしをわたる").first { $0.text == "橋をわたる" }?.cost == before)
     }
   }
 
@@ -1047,16 +1058,238 @@ struct AIConversionHookTests {
     }
   }
 
-  @Test func selectionFeedsGenmaiLearning() async throws {
+  @Test func onlyWritableHistoryRemembersDeliberateCorrections() async throws {
+    for mode in ["disabled", "read only", "private", "normal"] {
+      try await withScopedProfile {
+        var config = ConfigHandler.defaultConfig()
+        if mode == "disabled" { config.historyLearningLevel = .noHistory }
+        if mode == "read only" { config.historyLearningLevel = .readOnly }
+        config.incognitoMode = mode == "private"
+        ConfigHandler.setConfig(config)
+        let (driver, _) = makeAI(FakeAugmenter(["はし": ["箸"]]))
+        #expect(SessionDriver.preedit(await driver.convert("hashi")) == "箸")
+        var choice = driver.special(.space)
+        for _ in 0..<10 where SessionDriver.preedit(choice) != "橋" {
+          choice = driver.special(.space)
+        }
+        #expect(driver.special(.enter)?.result.value == "橋")
+        let next = SessionDriver.preedit(await driver.convert("hashi"))
+        #expect(next == (mode == "normal" ? "橋" : "箸"), "history mode \(mode)")
+        driver.special(.escape)
+        driver.special(.escape)
+        if mode == "normal" {
+          #expect(driver.client.clearUserHistory())
+          #expect(driver.client.clearUserPrediction())
+          #expect(SessionDriver.preedit(await driver.convert("hashi")) == "箸")
+        }
+      }
+    }
+  }
+
+  @Test func undoAndCancelledConversionDoNotLeavePreferencesOrContext() async throws {
+    try await withScopedProfile {
+      let fake = FakeAugmenter(["はし": ["箸"]])
+      let (driver, hook) = makeAI(fake)
+      _ = await driver.convert("hashi")
+      driver.special(.space)
+      driver.special(.escape)
+      driver.special(.escape)
+      driver.special(.escape)
+      #expect(SessionDriver.preedit(await driver.convert("hashi")) == "箸")
+      #expect(SessionDriver.preedit(driver.special(.space)) == "橋")
+      #expect(driver.special(.enter)?.result.value == "橋")
+      var undo = SessionCommand()
+      undo.type = .undo
+      #expect(driver.client.sendCommand(undo)?.hasDeletionRange == true)
+      #expect(hook.context().isEmpty)
+      driver.special(.escape)
+      driver.special(.escape)
+      driver.special(.escape)
+      #expect(SessionDriver.preedit(await driver.convert("hashi")) == "箸")
+      #expect(fake.prepared.last?.context == "")
+    }
+  }
+
+  @Test func privateModeRebuildsModelDictionaryAndDisablesDebugLogging() async throws {
+    try await withScopedProfile {
+      let engine = try OssEngineFactory.create()
+      let dictionary = try #require(engine.getUserDictionary() as? UserDictionary)
+      await dictionary.waitForReloader()
+      var storage = Genmai_UserDictionary_UserDictionaryStorage()
+      var user = Genmai_UserDictionary_UserDictionary()
+      user.name = "test"
+      user.entries = [
+        .with {
+          $0.key = "ひみつ"
+          $0.value = "秘蜜紫苑"
+          $0.pos = .noun
+        }
+      ]
+      storage.dictionaries = [user]
+      #expect(dictionary.load(storage))
+      let fake = FakeAugmenter(["ひみつ": ["秘密"]])
+      let hook = AIConversionHook(augmenter: fake, settings: Self.enabled)
+      let driver = SessionDriver(SessionHandlerBackend(engineFactory: { engine }, aiHook: hook))
+      var config = ConfigHandler.defaultConfig()
+      config.historyLearningLevel = .noHistory
+      for incognito in [false, true, false] {
+        config.incognitoMode = incognito
+        #expect(driver.client.setConfig(config))
+        await hook.waitForReadingCheck()
+        let advice = await fake.lock.withLock { $0.advice }?.value
+        var words = [String]()
+        advice?.edges("ひみつ") { _, value, _, _, _ in words.append(value) }
+        #expect(words.contains("秘蜜紫苑") == !incognito)
+        if incognito {
+          let file = URL(fileURLWithPath: SystemUtil.getUserProfileDirectory()).appendingPathComponent("test.log")
+          hook.debugLog.configure(enabled: true, url: file)
+          _ = await driver.convert("himitsu")
+          #expect(hook.lastConversion == nil)
+          #expect(!FileManager.default.fileExists(atPath: file.path))
+          driver.special(.escape)
+          driver.special(.escape)
+        }
+      }
+    }
+  }
+
+  @Test func suppressedWordsStayOutOfSuggestionsAndConversions() async throws {
+    try await withScopedProfile {
+      let engine = try OssEngineFactory.create()
+      let dictionary = try #require(engine.getUserDictionary() as? UserDictionary)
+      await dictionary.waitForReloader()
+      var storage = Genmai_UserDictionary_UserDictionaryStorage()
+      var user = Genmai_UserDictionary_UserDictionary()
+      user.name = "test"
+      for (key, value) in [("へんかん", "変換"), ("はし", "箸"), ("かみ", "紙")] {
+        user.entries.append(
+          .with {
+            $0.key = key
+            $0.value = value
+            $0.pos = .suppressionWord
+          })
+      }
+      storage.dictionaries = [user]
+      #expect(dictionary.load(storage))
+      let fake = FakeAugmenter([:])
+      let hook = AIConversionHook(augmenter: fake, settings: Self.enabled)
+      let driver = SessionDriver(SessionHandlerBackend(engineFactory: { engine }, aiHook: hook))
+      for (key, romaji, word) in [("へんかん", "henkann", "変換"), ("はし", "hashi", "箸"), ("かみ", "kami", "紙")] {
+        #expect(dictionary.isSuppressedEntry(key, word))
+        #expect(!dictionary.isSuppressedEntry(key, "別の表記"))
+        #expect(!dictionary.isSuppressedEntry("べつのよみ", word))
+        fake.lock.withLock { $0.results[key + "\u{0}"] = [word] }
+        let typed = driver.type(romaji)
+        #expect(!Self.suggestions(typed).contains(word))
+        let output = await driver.space()
+        #expect(SessionDriver.preedit(output) != word)
+        #expect(!SessionDriver.candidates(output).contains(word))
+        driver.special(.escape)
+        driver.special(.escape)
+      }
+    }
+  }
+
+  @Test func aiSuggestionsRespectSizeAndEnglishConversionSettings() async throws {
+    try await withScopedProfile {
+      var config = ConfigHandler.defaultConfig()
+      config.suggestionsSize = 1
+      config.useT13NConversion = false
+      ConfigHandler.setConfig(config)
+      let fake = FakeAugmenter(["えすえぬえす": ["ＳＮＳ"]])
+      fake.lock.withLock { $0.results["はしをわたる\u{0}"] = ["箸を渡る"] }
+      let (driver, _) = makeAI(fake)
+      let typed = driver.type("hashiwowataru")
+      #expect(Self.suggestions(typed) == ["箸を渡る"])
+      let converted = await driver.space()
+      #expect(SessionDriver.preedit(converted) == "箸を渡る")
+      #expect(SessionDriver.candidates(converted).count > 1)
+      driver.special(.escape)
+      driver.special(.escape)
+      let sns = await driver.convert("esuenuesu")
+      #expect(SessionDriver.preedit(sns) != "ＳＮＳ")
+    }
+  }
+
+  @Test func suggestionIDsStillCommitTheDisplayedValueAtEveryLimit() async throws {
+    for limit in [1, 3, 9] {
+      try await withScopedProfile {
+        var config = ConfigHandler.defaultConfig()
+        config.suggestionsSize = UInt32(limit)
+        ConfigHandler.setConfig(config)
+        let fake = FakeAugmenter([:])
+        fake.lock.withLock { $0.results["はしをわたる\u{0}"] = ["箸を渡る"] }
+        let (driver, _) = makeAI(fake)
+        let typed = driver.type("hashiwowataru")
+        let rows = try #require(typed?.candidateWindow.candidate)
+        #expect(rows.count <= limit)
+        #expect(Set(rows.map(\.id)).count == rows.count)
+        let first = try #require(rows.first)
+        #expect(first.value == "箸を渡る")
+        var submit = SessionCommand()
+        submit.type = .submitCandidate
+        submit.id = first.id
+        #expect(driver.client.sendCommand(submit)?.result.value == first.value)
+      }
+    }
+  }
+
+  @Test func historyClearSurvivesAnOfflineIME() async throws {
+    try await withScopedProfile {
+      // Populate a real profile before the settings app queues its commands.
+      let reading = "はしをわたりはじめた"
+      func hasHistory(_ storage: UserHistoryStorage?) -> Bool {
+        var found = false
+        storage?.forEachEntry { _, entry in
+          if !entry.removed, entry.key == reading { found = true }
+          return true
+        }
+        return found
+      }
+      do {
+        let engine = try OssEngineFactory.create()
+        let driver = SessionDriver(SessionHandlerBackend(engineFactory: { engine }))
+        await engine.wait()
+        driver.type("hashiwowatarihajimeta")
+        driver.special(.enter)
+        #expect(await driver.backend.syncData())
+        #expect(hasHistory(engine.getUserHistoryStorage()))
+      }
+      let app = InProcessClient.make(backend: AppSessionBackend(notify: { _ in }))
+      #expect(app.clearUserHistory())
+      #expect(app.clearUserPrediction())
+      #expect(ToolCommandQueue.pendingClears().count == 2)
+      let restarted = try OssEngineFactory.create()
+      let backend = SessionHandlerBackend(engineFactory: { restarted })
+      await restarted.wait()
+      #expect(hasHistory(restarted.getUserHistoryStorage()))
+      backend.processPendingClears()
+      backend.processPendingClears()
+      for _ in 0..<100 where !ToolCommandQueue.pendingClears().isEmpty {
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      #expect(ToolCommandQueue.pendingClears().isEmpty)
+      #expect(!hasHistory(restarted.getUserHistoryStorage()))
+      let reopened = try OssEngineFactory.create()
+      await reopened.wait()
+      #expect(!hasHistory(reopened.getUserHistoryStorage()))
+    }
+  }
+
+  @Test func automaticSelectionDoesNotForceSegmentReranking() async throws {
     try await withScopedProfile {
       let fake = FakeAugmenter(["はしをわたりはじめた": ["橋を渡り始めた"]])
       let hook = AIConversionHook(augmenter: fake, settings: Self.enabled)
       let ai = SessionDriver(SessionHandlerBackend(aiHook: hook))
+      hook.apply(AIConversionSettings(enabled: false))
+      let baseline = SessionDriver.preedit(await ai.convert("hashiwowatarihajimeta"))
+      ai.special(.escape)
+      ai.special(.escape)
+      hook.apply(Self.enabled)
       #expect(SessionDriver.preedit(await ai.convert("hashiwowatarihajimeta")) == "橋を渡り始めた")
       #expect(ai.special(.enter)?.result.value == "橋を渡り始めた")
-      // AI off: Mozc now prefers what the user committed (user segment history).
       hook.apply(AIConversionSettings(enabled: false))
-      #expect(SessionDriver.preedit(await ai.convert("hashiwowatarihajimeta")) == "橋を渡り始めた")
+      #expect(SessionDriver.preedit(await ai.convert("hashiwowatarihajimeta")) == baseline)
       ai.special(.escape)
       ai.special(.escape)
     }

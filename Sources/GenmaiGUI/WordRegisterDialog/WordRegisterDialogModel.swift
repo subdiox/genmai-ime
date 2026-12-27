@@ -214,7 +214,10 @@ public final class WordRegisterDialogModel {
 
     do {
       try storage.save()
+    } catch let warning as StatusError where warning.code == .resourceExhausted {
+      // This warning is raised after a successful atomic rename.
     } catch {
+      storage.proto.dictionaries[index].entries.removeLast()
       return .saveFailure
     }
     if !client.pingServer() {
@@ -239,8 +242,10 @@ public final class WordRegisterDialogModel {
       return false
     case .fatalError:
       showWarning(tr(kContext, "Unexpected error occurs."))
+      return false
     case .saveFailure:
       showWarning(tr(kContext, "Failed to update user dictionary."))
+      return false
     case .saveSuccess:
       break
     }

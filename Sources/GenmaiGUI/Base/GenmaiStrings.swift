@@ -60,12 +60,31 @@ let kGenmaiJapaneseTranslations: [String: [String: String]] = [
     "Reset All Settings…": "すべての設定を初期値に戻す…",
     "Personalization data and input history are kept.": "学習データと入力履歴は残ります。",
     "Uninstall": "アンインストール",
+    "To update [ProductName] with Homebrew, run this command in Terminal.":
+      "[ProductName] を更新するには、ターミナルで次の Homebrew コマンドを実行してください。",
+    "To uninstall [ProductName] with Homebrew, run this command in Terminal.":
+      "[ProductName] をアンインストールするには、ターミナルで次の Homebrew コマンドを実行してください。",
+    "Copy": "コピー",
+    "Copied": "コピー済み",
+    "Copy failed": "コピー失敗",
     "Uninstall [ProductName]…": "[ProductName] をアンインストール…",
     "Removes [ProductName]. You choose whether your dictionary, learning data and settings go too.":
       "[ProductName] を削除します。辞書・学習データ・設定も削除するかは選べます。",
     "Do you want to reset all settings to their defaults? Personalization data and input history are kept.":
       "すべての設定を初期値に戻しますか？学習データと入力履歴は残ります。",
     // Input
+    "Input modes": "使用する入力モード",
+    "Hiragana": "ひらがな",
+    "Katakana": "カタカナ",
+    "Half-width Katakana": "半角カナ",
+    "Full-width Alphanumeric": "全角英数",
+    "Alphanumeric": "英数",
+    "Choose which modes appear in the input menu. Keep at least one mode on.":
+      "入力メニューに表示するモードを選びます。少なくとも1つはオンにしてください。",
+    "Add Genmai under System Settings → Keyboard → Input Sources → Japanese.":
+      "システム設定の「キーボード」→「入力ソース」で「日本語」から Genmai を追加してください。",
+    "macOS did not apply the change. Check Input Sources in System Settings.":
+      "変更が反映されませんでした。システム設定の「キーボード」→「入力ソース」を確認してください。",
     "Input assistance": "入力補助",
     "Switch to halfwidth automatically": "自動で半角英数に切り替える",
     "Switches to halfwidth alphanumerics when the input looks like English, a URL or a number.":

@@ -19,7 +19,7 @@ enum DictionaryToolStrings {
       importNotSupported, importTooManyWords, importInvalidEntries, importFatal, cannotOpenFile, exportFinished,
       confirmDeleteWord, confirmDeleteWords, cannotMoveWords, invalidReading, patternNotFound, findTitle,
       dictionaryTooLarge, invalidDictionaryName, dictionaryNameEmpty, dictionaryNameTooLong, dictionaryExists,
-      fatalError
+      fatalError, saveFailed
   }
 
   static let english: [Key: String] = [
@@ -97,6 +97,7 @@ enum DictionaryToolStrings {
     .dictionaryNameTooLong: "Dictionary name is too long.",
     .dictionaryExists: "Dictionary already exists.",
     .fatalError: "A fatal error occurred.",
+    .saveFailed: "Could not save the dictionary. Check the file permissions and free disk space, then retry.",
   ]
 
   static let japanese: [Key: String] = [
@@ -174,6 +175,7 @@ enum DictionaryToolStrings {
     .dictionaryNameTooLong: "辞書名が長すぎます。",
     .dictionaryExists: "同じ名前の辞書がすでにあります。",
     .fatalError: "エラーが発生しました。",
+    .saveFailed: "辞書を保存できませんでした。ファイルのアクセス権とディスクの空き容量を確認して、再試行してください。",
   ]
 
   static func text(_ key: Key, language: GUILanguage = .current) -> String {

@@ -39,6 +39,7 @@
     public private(set) var install = Install.idle
     public private(set) var settings: GenmaiUpdateSettings
     public let currentVersion: String
+    public let managedByHomebrew: Bool
 
     /// Looks up the newest release (replaced by tests).
     var fetcher: @Sendable () async throws -> GenmaiAppRelease? = { try await GenmaiAppRelease.latest() }
@@ -54,10 +55,12 @@
     private var installTask: Task<Void, Never>?
 
     public init(
-      settingsURL: URL = GenmaiUpdateSettings.fileURL, currentVersion: String = GenmaiAppRelease.currentVersion
+      settingsURL: URL = GenmaiUpdateSettings.fileURL, currentVersion: String = GenmaiAppRelease.currentVersion,
+      managedByHomebrew: Bool? = nil
     ) {
       self.settingsURL = settingsURL
       self.currentVersion = currentVersion
+      self.managedByHomebrew = managedByHomebrew ?? GenmaiPackageInstaller.managedByHomebrew
       settings = GenmaiUpdateSettings.load(from: settingsURL)
     }
 
@@ -78,7 +81,7 @@
     }
 
     public func check() async {
-      guard latest != .checking else { return }
+      guard !managedByHomebrew, latest != .checking else { return }
       latest = .checking
       do {
         let release = try await fetcher()
@@ -95,7 +98,7 @@
 
     /// Downloads the available release and opens it with Installer.
     public func installUpdate() {
-      guard installTask == nil, let release = availableRelease else { return }
+      guard !managedByHomebrew, installTask == nil, let release = availableRelease else { return }
       install = .downloading(received: 0, total: release.package.size)
       let downloader = downloader
       // Progress arrives for every network chunk: forward it only when the shown permille changes.
@@ -154,7 +157,27 @@
   /// copy: a per-user installation (~/Library/Input Methods) is updated with `installer -target
   /// CurrentUserHomeDirectory`, which needs no administrator rights and shows no window; an installation for all users
   /// (/Library/Input Methods) opens the package in Installer, which asks for administrator rights itself.
-  enum GenmaiPackageInstaller {
+  package enum GenmaiPackageInstaller {
+    // Homebrew and Installer use the same signed package and macOS receipt.
+    // Only Homebrew keeps a Caskroom receipt. Check it in the unsandboxed helper.
+    package static var managedByHomebrew: Bool {
+      var prefixes = ["/opt/homebrew", "/usr/local"]
+      if let prefix = ProcessInfo.processInfo.environment["HOMEBREW_PREFIX"], prefix.hasPrefix("/") {
+        prefixes.append(prefix)
+      }
+      return isHomebrewInstall(bundle: inputMethodBundle, prefixes: prefixes.map { URL(filePath: $0) })
+    }
+
+    static func isHomebrewInstall(bundle: URL, prefixes: [URL]) -> Bool {
+      guard bundle.standardizedFileURL.path == "/Library/Input Methods/Genmai.app" else {
+        return false
+      }
+      return prefixes.contains { prefix in
+        let receipt = prefix.appending(path: "Caskroom/genmai/.metadata/INSTALL_RECEIPT.json")
+        return FileManager.default.fileExists(atPath: receipt.path(percentEncoded: false))
+      }
+    }
+
     /// The input method bundle this app belongs to (Genmai.app/Contents/Resources/Genmai.app → Genmai.app).
     static var inputMethodBundle: URL {
       Bundle.main.bundleURL.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

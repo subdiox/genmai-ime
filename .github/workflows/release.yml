@@ -11,6 +11,9 @@ permissions:
 
 jobs:
   release:
+    # A pre-signed package attached to a draft already has a checksum pinned by the tap.
+    # Publishing that draft must not replace it with a separately signed build.
+    if: ${{ !contains(github.event.release.assets.*.name, 'Genmai.pkg') }}
     uses: ./.github/workflows/ci.yml
     secrets:
       DEVELOPER_ID_P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}

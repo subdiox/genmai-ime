@@ -110,6 +110,9 @@ substitute() {
 # --- Genmai.app (the input method) ---
 substitute "$UPSTREAM_SRC/mac/Info.plist" GenmaiIME "$BUNDLE_ID" \
   | sed -e "s|MozcImkInputController|GenmaiImkInputController|g" >| "$OUT/Contents/Info.plist"
+# Group the five visible IMK modes under Genmai in the System Settings add/remove UI.
+# Keep every child ID and its menu icon, keyboard shortcuts and visibility intact.
+/usr/libexec/PlistBuddy -c "Add :ComponentInputModeDict:TISUnifiedUIForInputMethodEnabling bool true" "$OUT/Contents/Info.plist"
 # The display name shown in the input menu.
 /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $DISPLAY_NAME_EN" "$OUT/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleName $DISPLAY_NAME_EN" "$OUT/Contents/Info.plist"

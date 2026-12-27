@@ -300,16 +300,13 @@ public enum AIConversionMerger {
     public var wholeSentence = false
     /// Number of AI alternatives added (n-best 2...).
     public var alternatives = 0
-    /// Segments where Mozc's top was kept because the user rejected the AI's text for them before.
+    /// Segments where Mozc's learned preference was kept.
     public var keptLearned = 0
     /// AI pieces not used because they would replace a word of the user dictionary (the word stays on top).
     public var keptUserWords = 0
     /// AI pieces not used because they would replace a proper noun of Mozc's dictionary with a spelling the
     /// dictionary does not support (`keepsDictionaryWord`).
     public var keptDictionaryWords = 0
-    /// The segments that got the AI's text on top (key → value), for `AIConversionHook` to see whether the user
-    /// commits them or chooses something else.
-    public var aiSegments: [Piece] = []
     public init() {}
   }
 
@@ -345,7 +342,7 @@ public enum AIConversionMerger {
   @discardableResult
   public static func apply(
     _ texts: [String], to segments: Segments, request: ConversionRequest, converter: any ConverterInterface,
-    maxCandidates: Int, rejected: (Piece) -> Bool = { _ in false },
+    maxCandidates: Int, allows: (String, String) -> Bool = { _, _ in true },
     keepsDictionaryWord: (_ engine: Piece, _ ai: String, _ tops: [Candidate]) -> Bool = { _, _, _ in false }
   ) -> Outcome {
     var outcome = Outcome()
@@ -366,6 +363,14 @@ public enum AIConversionMerger {
     let keys = (0..<size).map { segments.conversionSegment($0).key }
     let tops = (0..<size).map { segments.conversionSegment($0).candidate(0).value }
     let engineTop = tops.joined()
+    // Only the history rewriter knows which choices are still valid in this
+    // context, after cancellation, undo, history clearing and privacy changes.
+    func learned(_ range: Range<Int>) -> Bool {
+      range.contains {
+        let top = segments.conversionSegment($0).candidate(0)
+        return top.preferredByHistory || top.attributes & Attribute.userSegmentHistoryRewriter != 0
+      }
+    }
 
     // Two literal script variants are weak evidence against an existing
     // kanji conversion. Keep the rest of the sentence identical.
@@ -400,8 +405,6 @@ public enum AIConversionMerger {
       aiGroups = []
       for g in planned {
         let engineText = tops[g.segments].joined()
-        // The AI's whole-sentence choice wins over Mozc's learned tops (user segment history), which stay right
-        // below it; only an AI text the user replaced after this very conversion before is not proposed again.
         // Words the user registered win over the AI: a piece that drops one keeps Mozc's segments, with the
         // user's word on top (names such as 陽稀 for はるき, which the model would write the common way).
         let dropsUserWord =
@@ -413,9 +416,8 @@ public enum AIConversionMerger {
           && keepsDictionaryWord(
             Piece(key: keys[g.segments].joined(), value: engineText), g.text,
             g.segments.map { segments.conversionSegment($0).candidate(0) })
-        if g.text != engineText
-          && (dropsUserWord || keepsWord || rejected(Piece(key: keys[g.segments].joined(), value: g.text)))
-        {
+        let blocked = !allows(keys[g.segments].joined(), g.text)
+        if g.text != engineText && (blocked || dropsUserWord || keepsWord || learned(g.segments)) {
           for i in g.segments {
             let segment = segments.conversionSegment(i)
             groups.append(AIConversionAligner.Group(segments: i..<(i + 1), text: Self.userWord(segment) ?? tops[i]))
@@ -425,7 +427,7 @@ public enum AIConversionMerger {
             outcome.keptUserWords += 1
           } else if keepsWord {
             outcome.keptDictionaryWords += 1
-          } else {
+          } else if !blocked {
             outcome.keptLearned += 1
           }
         } else {
@@ -438,7 +440,7 @@ public enum AIConversionMerger {
         outcome.keptUserWords += 1
         return outcome
       }
-      if rejected(Piece(key: keys.joined(), value: aiTop)) {
+      if learned(0..<size) {
         outcome.keptLearned += 1
         return outcome
       }
@@ -475,13 +477,9 @@ public enum AIConversionMerger {
       }
       promote(g.text, in: segment, to: 0, markAsAI: aiGroups[i])
       if aiGroups[i] {
-        // The AI's choice differs from Mozc's default: like a user reranking, so that committing it teaches
-        // Mozc (UserSegmentHistoryRewriter force-inserts RERANKED candidates) and Mozc alone converts the same
-        // way next time (e.g. on a timeout).
-        segment.mutableCandidate(0).attributes |= Attribute.reranked
+        // Only Converter.commitSegmentValueInternal marks explicit choices as reranked.
         inserted[i] = 1
         outcome.replacedTop = true
-        outcome.aiSegments.append(Piece(key: segment.key, value: g.text))
       }
     }
 
@@ -501,6 +499,7 @@ public enum AIConversionMerger {
       }
       for (i, piece) in pieces.enumerated() {
         let segment = segments.mutableConversionSegment(i)
+        guard allows(segment.key, piece) else { continue }
         // Leave literal script alternatives in the normal dictionary list.
         if segment.candidate(0).value.contains(where: AIReadingChecker.isKanji),
           piece == segment.key || Japanese.katakanaToHiragana(piece) == segment.key

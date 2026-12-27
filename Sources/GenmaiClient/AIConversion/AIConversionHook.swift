@@ -59,6 +59,8 @@ public final class AIConversionHook: Sendable {
   struct SessionState {
     /// Text before the cursor reported by the application (IMK surrounding text), when available.
     var surrounding = ""
+    // An empty field or a completed undo overrides any stale converter history.
+    var hasExplicitContext = false
     /// Text committed in this session since `surrounding` was taken (or since the field / context was reset).
     var committed = ""
     /// The last composition handed to `prepare`.
@@ -130,10 +132,6 @@ public final class AIConversionHook: Sendable {
     var activeSession: UInt64 = 0
     var pendingSurrounding: String?
     var lastConversion: ConversionRecord?
-    /// The AI texts put on top at the last conversion of each session.
-    var aiSegments: [UInt64: [AIConversionMerger.Piece]] = [:]
-    /// AI texts the user replaced by another candidate (most recent last); not proposed as the top again.
-    var rejected: [AIConversionMerger.Piece] = []
     /// The last wait started by `conversionWait`.
     var lastWait: WaitRecord?
   }
@@ -145,15 +143,27 @@ public final class AIConversionHook: Sendable {
     var error: String?
   }
 
-  /// Number of remembered rejected AI texts.
-  static let maxRejected = 1000
-
   private let state = Mutex(State())
 
   /// The opt-in debug log (`debug_log` in the settings).
   public let debugLog: AIConversionDebugLog
 
-  struct ReadingCheckState {
+  private enum Personalization {
+    case normal, dictionaryOnly, none
+
+    init(_ config: Config, incognito: Bool) {
+      if incognito || config.incognitoMode {
+        self = .none
+      } else if config.historyLearningLevel == .noHistory || !config.useHistorySuggest {
+        self = .dictionaryOnly
+      } else {
+        self = .normal
+      }
+    }
+  }
+
+  private struct ReadingCheckState {
+    var access = Personalization.normal
     /// The engine's data set (set by `AugmentedEngine`).
     var dataManager: DataManager?
     /// The engine's user dictionary and prediction history (their words are proposed to the AI conversion).
@@ -207,6 +217,7 @@ public final class AIConversionHook: Sendable {
     _ dataManager: DataManager, userDictionary: (any DictionaryInterface)? = nil, history: UserHistoryStorage? = nil
   ) {
     readingCheck.withLock {
+      $0.access = Personalization(ConfigHandler.getCopiedConfig(), incognito: false)
       $0.dataManager = dataManager
       $0.userDictionary = userDictionary
       $0.history = history
@@ -236,13 +247,41 @@ public final class AIConversionHook: Sendable {
     augmenter.invalidateDictionaryResults()
   }
 
+  // A model cache belongs to a single set of permitted dictionaries. Switching
+  // modes drops pending results before any new input is sent to the model.
+  func updateAccess(_ config: Config, incognito: Bool = false) {
+    let access = Personalization(config, incognito: incognito)
+    let changed = readingCheck.withLock { r in
+      guard r.access != access else { return false }
+      r.access = access
+      r.task?.cancel()
+      r.task = nil
+      r.scorer = nil
+      r.learnedWords = nil
+      return true
+    }
+    guard changed else { return }
+    prediction.withLock {
+      $0?.job?.cancel()
+      $0 = nil
+    }
+    state.withLock { s in
+      s.sessions.removeAll()
+      s.pendingSurrounding = nil
+      s.lastWait = nil
+      s.lastConversion = nil
+    }
+    startReadingCheckIfNeeded()
+  }
+
   private func startReadingCheckIfNeeded() {
     let s = settings
     guard s.enabled else { return }
     readingCheck.withLock { r in
-      guard r.checker == nil, r.scorer == nil, r.task == nil, let dataManager = r.dataManager else { return }
-      let userDictionary = r.userDictionary
-      let learnedWords = r.history.map {
+      guard r.task == nil, let dataManager = r.dataManager else { return }
+      let userDictionary = r.access == .none ? nil : r.userDictionary
+      let previousChecker = r.checker
+      let learnedWords = (r.access == .normal ? r.history : nil).map {
         AILearnedWords(storage: $0, posID: PosMatcher(dataManager.getPosMatcherData()).getGeneralNounId())
       }
       r.learnedWords = learnedWords
@@ -250,7 +289,7 @@ public final class AIConversionHook: Sendable {
         var checker: AIReadingChecker?
         var scorer: AIDictionaryScorer?
         do {
-          checker = try AIReadingChecker(dataManager: dataManager)
+          checker = try previousChecker ?? AIReadingChecker(dataManager: dataManager)
           scorer = try AIDictionaryScorer(
             dataManager: dataManager, userDictionary: userDictionary, learnedWords: learnedWords)
         } catch {
@@ -258,6 +297,7 @@ public final class AIConversionHook: Sendable {
         }
         guard let self else { return nil }
         self.readingCheck.withLock {
+          guard !Task.isCancelled else { return }
           $0.checker = checker
           $0.scorer = scorer
           $0.posMatcher = PosMatcher(dataManager.getPosMatcherData())
@@ -274,15 +314,44 @@ public final class AIConversionHook: Sendable {
     _ = await readingCheck.withLock { $0.task }?.value
   }
 
+  // Mozc has already filtered its own candidates. Check newly generated
+  // sentences and individual pieces, including alternatives after alignment.
+  private func candidateRule(_ request: ConversionRequest) -> (String, String) -> Bool {
+    let dictionary = readingCheck.withLock { $0.userDictionary as? any UserDictionaryInterface }
+    let suppression = dictionary?.hasSuppressedEntries() == true ? dictionary : nil
+    let allowEnglish = request.options().useT13nConversion
+    if suppression == nil && allowEnglish { return { _, _ in true } }
+    return { key, text in
+      if suppression?.isSuppressedEntry(key, text) == true { return false }
+      if !allowEnglish, !key.unicodeScalars.contains(where: Self.isRomajiLetter),
+        Util.isEnglishTransliteration(Japanese.fullWidthAsciiToHalfWidthAscii(text)),
+        text.unicodeScalars.contains(where: Self.isRomajiLetter)
+      {
+        return false
+      }
+      return true
+    }
+  }
+
   /// The AI texts in the conversion character form, without empty and duplicate ones, and without those that do
   /// not read as `key` (the conversion key, hiragana) when the reading check is on. `dropped`: the texts the check
   /// removed.
-  func candidateTexts(_ raw: [String], key: String, settings: AIConversionSettings, firstOnly: Bool = false) -> (
+  func candidateTexts(
+    _ raw: [String], key: String, settings: AIConversionSettings, allows: (String, String) -> Bool = { _, _ in true },
+    firstOnly: Bool = false
+  ) -> (
     texts: [String], dropped: [String]
   ) {
     let forms = CharacterFormManager.getCharacterFormManager()
     var seen = Set<String>()
-    let texts = raw.map { forms.convertConversionString($0) }.filter { !$0.isEmpty && seen.insert($0).inserted }
+    let texts = raw.compactMap { text -> String? in
+      guard !text.isEmpty, allows(key, text) else { return nil }
+      let formatted = forms.convertConversionString(text)
+      guard !formatted.isEmpty, seen.insert(formatted).inserted,
+        formatted == text || allows(key, formatted)
+      else { return nil }
+      return formatted
+    }
     guard settings.readingCheck, let checker = readingCheck.withLock({ $0.checker }) else {
       return (texts, [])
     }
@@ -353,19 +422,21 @@ public final class AIConversionHook: Sendable {
       var session = s.sessions[input.id] ?? SessionState()
       session.pendingSuggestion = nil
       session.startedPrediction = nil
-      if input.type == .sendCommand && input.command.type == .resetContext {
-        session = SessionState()
+      if input.type == .sendCommand && [.resetContext, .revert].contains(input.command.type) {
+        session = SessionState(hasExplicitContext: true)
       }
       if let pending = s.pendingSurrounding {
         s.pendingSurrounding = nil
+        session.hasExplicitContext = true
         session.surrounding = Self.suffix(pending)
         session.committed = ""
       } else if input.hasContext && input.context.hasPrecedingText {
         // Clients without the extended surrounding text (Mozc's own 20-character preceding_text).
+        session.hasExplicitContext = true
         let preceding = input.context.precedingText
         let current = session.surrounding + session.committed
         if preceding.isEmpty {
-          session = SessionState(lastReading: session.lastReading)
+          session = SessionState(hasExplicitContext: true, lastReading: session.lastReading)
         } else if !current.hasSuffix(preceding) {
           session.surrounding = Self.suffix(preceding)
           session.committed = ""
@@ -395,9 +466,15 @@ public final class AIConversionHook: Sendable {
     }
   }
 
+  // Mozc also runs internal, options-only incognito requests while the active
+  // session still uses its personal dictionary. Never share a model result across those requests.
+  private func matchesSession(_ request: ConversionRequest) -> Bool {
+    !request.incognitoMode() || request.config().incognitoMode || request.request().isIncognitoMode
+  }
+
   // Overlap AI with dictionary prediction. didEvaluate reconciles the final preedit and context.
   func beginSuggestion(_ request: ConversionRequest) {
-    guard request.requestType() == .suggestion, augmenter.isReady, isEnabled else { return }
+    guard request.requestType() == .suggestion, matchesSession(request), augmenter.isReady, isEnabled else { return }
     let reading = CharacterFormManager.getCharacterFormManager().convertPreeditString(
       request.composer().getQueryForConversion())
     guard !reading.isEmpty, !reading.unicodeScalars.contains(where: Self.isRomajiLetter) else { return }
@@ -421,6 +498,16 @@ public final class AIConversionHook: Sendable {
     let prepareRequest: (String, String)? = state.withLock { s in
       var prepareRequest: (String, String)?
       var session = s.sessions[sessionID] ?? SessionState()
+      if output.hasDeletionRange {
+        // Undo refers to the old committed text, in Unicode scalars.
+        let count = max(0, Int(output.deletionRange.length))
+        session.hasExplicitContext = true
+        let previous = session.surrounding + session.committed
+        session.surrounding = ""
+        session.committed =
+          Int(output.deletionRange.offset) == -count
+          ? String(previous.unicodeScalars.dropLast(count)) : ""
+      }
       if output.hasResult && !output.result.value.isEmpty {
         session.committed = Self.suffix(session.committed + output.result.value)
       }
@@ -489,7 +576,8 @@ public final class AIConversionHook: Sendable {
   /// Waits for the AI conversion of the segments Mozc just made and merges it into them.
   func augmentConversion(_ request: ConversionRequest, _ segments: Segments, _ converter: any ConverterInterface) {
     let settings = self.settings
-    guard settings.enabled, request.requestType() == .conversion, segments.conversionSegmentsSize > 0,
+    guard settings.enabled, matchesSession(request), request.requestType() == .conversion,
+      segments.conversionSegmentsSize > 0,
       augmenter.isReady
     else {
       return
@@ -518,20 +606,19 @@ public final class AIConversionHook: Sendable {
         record.timedOut = true
       }
     case let raw?:
-      let (texts, dropped) = candidateTexts(raw, key: key, settings: settings)
+      let allows = candidateRule(request)
+      let (texts, dropped) = candidateTexts(raw, key: key, settings: settings, allows: allows)
       record.texts = texts
       record.unreadable = dropped
-      let rejected = Set(state.withLock { $0.rejected })
       record.outcome = AIConversionMerger.apply(
         texts, to: segments, request: request, converter: converter, maxCandidates: settings.candidateCount,
-        rejected: { rejected.contains($0) }, keepsDictionaryWord: dictionaryWordRule())
+        allows: allows, keepsDictionaryWord: dictionaryWordRule())
     }
     let finished = record
     state.withLock {
-      $0.lastConversion = finished
-      $0.aiSegments[$0.activeSession] = finished.outcome.aiSegments
+      $0.lastConversion = request.incognitoMode() ? nil : finished
     }
-    if debugLog.isEnabled {
+    if debugLog.isEnabled && !request.incognitoMode() {
       let source: AIConversionDebugLog.Source =
         record.error != nil ? .error : record.timedOut ? .timeout : wait != nil ? .awaited : .ready
       let info = augmenter.resultInfo(reading: reading, context: context)
@@ -556,8 +643,11 @@ public final class AIConversionHook: Sendable {
 
   /// The left context of a conversion: the session's (surrounding text + committed text), else Mozc's history.
   func conversionContext(_ segments: Segments) -> String {
-    let context = self.context()
-    return context.isEmpty ? Self.suffix(segments.historyValue()) : context
+    let session = state.withLock { $0.sessions[$0.activeSession] }
+    if let session, session.hasExplicitContext || !session.committed.isEmpty {
+      return Self.suffix(session.surrounding + session.committed)
+    }
+    return Self.suffix(segments.historyValue())
   }
 
   /// The joined top candidates of the conversion segments (what the preedit shows).
@@ -582,7 +672,8 @@ public final class AIConversionHook: Sendable {
     let type = request.requestType()
     // Suggestions from the user history: AI candidates committed by earlier versions were learned with the mark.
     AIConversionMerger.unmarkAI(segments)
-    guard type == .suggestion || type == .prediction, segments.conversionSegmentsSize == 1, augmenter.isReady
+    guard type == .suggestion || type == .prediction, segments.conversionSegmentsSize == 1, augmenter.isReady,
+      matchesSession(request)
     else {
       return
     }
@@ -635,28 +726,30 @@ public final class AIConversionHook: Sendable {
     // Only the literal-script tie-break in the merger can change the
     // winner based on lower candidates. In that case run the full filter.
     // Debug logs also report the complete list and any rejected readings.
-    var (texts, dropped) = candidateTexts(raw, key: key, settings: settings, firstOnly: !debugLog.isEnabled)
+    let allows = candidateRule(request)
+    let log = debugLog.isEnabled && !request.incognitoMode()
+    var (texts, dropped) = candidateTexts(raw, key: key, settings: settings, allows: allows, firstOnly: !log)
     guard let first = texts.first else { return }
-    if !debugLog.isEnabled, raw.count >= 3, texts.count == 1,
+    if !log, raw.count >= 3, texts.count == 1,
       AIConversionMerger.mayPreferThird(first, in: conversion)
     {
-      (texts, dropped) = candidateTexts(raw, key: key, settings: settings)
+      (texts, dropped) = candidateTexts(raw, key: key, settings: settings, allows: allows)
     }
-    let rejected = Set(state.withLock { $0.rejected })
     let outcome = AIConversionMerger.apply(
       texts, to: conversion, request: conversionRequest, converter: converter,
-      maxCandidates: 1, rejected: { rejected.contains($0) },
+      maxCandidates: 1, allows: allows,
       keepsDictionaryWord: dictionaryWordRule())
     let shown = Self.topValue(conversion)
     let segment = segments.mutableConversionSegment(0)
     let engineTop = segment.candidatesSize > 0 ? segment.candidate(0).value : ""
-    if shown != engineTop {
-      // Marked like the conversion's AI candidates (not when Mozc's suggestion already agrees); committing it
-      // teaches Mozc like a user choice.
+    if shown != engineTop && allows(key, shown) {
       AIConversionMerger.promote(shown, in: segment, to: 0)
-      segment.mutableCandidate(0).attributes |= Attribute.reranked
+      if type == .suggestion && !request.request().mixedConversion {
+        let limit = max(1, Int(request.config().suggestionsSize))
+        if segment.candidatesSize > limit { segment.eraseCandidates(limit, segment.candidatesSize - limit) }
+      }
     }
-    if debugLog.isEnabled {
+    if debugLog.isEnabled && !request.incognitoMode() {
       let info = augmenter.resultInfo(reading: reading, context: context)
       var note = type == .suggestion ? "suggestion" : "prediction"
       if shown == engineTop { note += " same-as-engine-suggestion" }
@@ -712,34 +805,6 @@ public final class AIConversionHook: Sendable {
       return Task { true }
     }
     return nil
-  }
-
-  /// Called before Mozc finishes (commits) a conversion: an AI text the user replaced is remembered, so that
-  /// the AI does not override the user's choice (which Mozc learns) next time.
-  func willFinishConversion(_ segments: Segments) {
-    var committed: [String: String] = [:]
-    for i in 0..<segments.conversionSegmentsSize {
-      let segment = segments.conversionSegment(i)
-      if segment.candidatesSize > 0 {
-        committed[segment.key] = segment.candidate(0).value
-      }
-    }
-    let values = committed
-    state.withLock { s in
-      guard let pieces = s.aiSegments.removeValue(forKey: s.activeSession), !pieces.isEmpty else { return }
-      for piece in pieces {
-        guard let value = values[piece.key] else { continue }
-        s.rejected.removeAll { $0 == piece }
-        if value != piece.value {
-          s.rejected.append(piece)
-          if s.rejected.count > Self.maxRejected {
-            s.rejected.removeFirst(s.rejected.count - Self.maxRejected)
-          }
-        }
-      }
-    }
-    // Not learned with the mark (see `AIConversionMerger.unmarkAI`).
-    AIConversionMerger.unmarkAI(segments)
   }
 
   // MARK: - Waiting for an AI result in flight (before the conversion key is evaluated)
@@ -917,17 +982,22 @@ public final class AugmentingConverter: ConverterInterface {
     base.prependCandidates(request, segment, segments)
   }
   public func finishConversion(_ request: ConversionRequest, _ segments: Segments) {
-    hook.willFinishConversion(segments)
+    AIConversionMerger.unmarkAI(segments)
     base.finishConversion(request, segments)
     hook.didFinishConversion()
   }
   public func cancelConversion(_ segments: Segments) { base.cancelConversion(segments) }
   public func resetConversion(_ segments: Segments) { base.resetConversion(segments) }
-  public func revertConversion(_ segments: Segments) { base.revertConversion(segments) }
+  public func revertConversion(_ segments: Segments) {
+    base.revertConversion(segments)
+    hook.dictionaryChanged()
+  }
   public func deleteCandidateFromHistory(_ segments: Segments, _ segmentIndex: Int, _ candidateIndex: Int)
     -> Bool
   {
-    base.deleteCandidateFromHistory(segments, segmentIndex, candidateIndex)
+    let removed = base.deleteCandidateFromHistory(segments, segmentIndex, candidateIndex)
+    if removed { hook.dictionaryChanged() }
+    return removed
   }
   public func reconstructHistory(_ segments: Segments, _ precedingText: String) -> Bool {
     base.reconstructHistory(segments, precedingText)

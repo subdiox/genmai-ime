@@ -72,7 +72,9 @@ public enum UpdateStrings {
 
     var body: some View {
       Section {
-        Toggle(isOn: $update.automaticCheck) { Text(verbatim: UpdateStrings.text(.automaticCheck)) }
+        if !update.managedByHomebrew {
+          Toggle(isOn: $update.automaticCheck) { Text(verbatim: UpdateStrings.text(.automaticCheck)) }
+        }
         UpdateStatusView(update: update)
       } header: {
         Text(verbatim: UpdateStrings.text(.section))
@@ -93,11 +95,17 @@ public enum UpdateStrings {
           Text(verbatim: String(format: UpdateStrings.text(.currentVersion), update.currentVersion))
             .textSelection(.enabled)
           Spacer()
-          Button(UpdateStrings.text(.checkNow)) { Task { await update.check() } }
-            .disabled(update.latest == .checking || update.install.isBusy)
+          if !update.managedByHomebrew {
+            Button(UpdateStrings.text(.checkNow)) { Task { await update.check() } }
+              .disabled(update.latest == .checking || update.install.isBusy)
+          }
         }
-        UpdateLatestView(update: update)
-        UpdateInstallView(update: update, showsInstallButton: showsInstallButton)
+        if update.managedByHomebrew {
+          HomebrewCommandView(action: .upgrade)
+        } else {
+          UpdateLatestView(update: update)
+          UpdateInstallView(update: update, showsInstallButton: showsInstallButton)
+        }
       }
     }
   }

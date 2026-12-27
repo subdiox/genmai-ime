@@ -306,6 +306,7 @@ public final class ConfigDialogModel {
 
   private let client: any GenmaiClientProtocol
   private let openApp: @MainActor (String) -> Void
+  private var resettingToDefaults = false
   private var baseConfig = Genmai_Config_Config()
   private var isLoading = false
   private let aiSettingsURL: URL?
@@ -546,7 +547,18 @@ public final class ConfigDialogModel {
   /// Update(): returns false if the dialog must stay open.
   @discardableResult
   public func update() -> Bool {
-    let config = convertToProto()
+    guard let latest = getConfig() else {
+      showMessage(.critical, tr(Self.context, "Failed to get current config values."))
+      return false
+    }
+    var config = resettingToDefaults ? baseConfig : latest
+    values.apply(to: &config)
+    characterFormEditor.save(&config)
+    // The converter can also toggle these via the こまんど candidates while this window is open.
+    if !resettingToDefaults {
+      if values.incognitoMode == baseConfig.incognitoMode { config.incognitoMode = latest.incognitoMode }
+      if values.presentationMode == baseConfig.presentationMode { config.presentationMode = latest.presentationMode }
+    }
     if config.sessionKeymap == .custom && config.customKeymapTable.isEmpty {
       showMessage(
         .warning,
@@ -563,12 +575,15 @@ public final class ConfigDialogModel {
         savedAIValues = aiValues
       } catch {
         showMessage(.critical, AIStrings.text(.saveFailed))
+        return false
       }
     }
     if !setConfig(config) {
       showMessage(.critical, tr(Self.context, "Failed to update config"))
+      return false
     }
-    baseConfig = config
+    resettingToDefaults = false
+    convertFromProto(config)
     return true
   }
 
@@ -623,7 +638,9 @@ public final class ConfigDialogModel {
 
   func performClearUserHistory() {
     _ = client.checkVersionOrRestartServer()
-    if !client.clearUserHistory() || !client.clearUserPrediction() {
+    let historyCleared = client.clearUserHistory()
+    let predictionsCleared = client.clearUserPrediction()
+    if !historyCleared || !predictionsCleared {
       showMessage(
         .critical, tr(Self.context, "[ProductName] Converter is not running. Settings were not saved."))
     }
@@ -651,6 +668,7 @@ public final class ConfigDialogModel {
   func performResetToDefaults() {
     // TODO(taku): remove the dependency to config::ConfigHandler
     // nice to have GET_DEFAULT_CONFIG command
+    resettingToDefaults = true
     convertFromProto(ConfigHandler.defaultConfig())
     aiValues = AIConversionSettings()
     noteChange()

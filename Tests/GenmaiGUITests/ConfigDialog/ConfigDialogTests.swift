@@ -1,6 +1,8 @@
 // Tests for the config dialog model (port of gui/config_dialog/config_dialog.cc logic).
 
 import Foundation
+import GenmaiBase
+import GenmaiClient
 import GenmaiCore
 import GenmaiProtocol
 import Testing
@@ -152,23 +154,52 @@ private func makeNonDefaultConfig() -> Genmai_Config_Config {
     #expect(client.setConfigCalls[0].incognitoMode)
   }
 
-  @Test func updateFailureShowsCriticalButCloses() {
+  @Test func updateFailureKeepsEditsForRetry() {
     let client = ConfigDialogMockClient(config: ConfigHandler.defaultConfig())
     client.setConfigResult = false
     let model = ConfigDialogModel(client: client)
-    #expect(model.update())
+    model.values.incognitoMode = true
+    #expect(!model.accept())
+    #expect(model.hasPendingChanges)
     #expect(model.pendingMessage?.kind == .critical)
+    client.setConfigResult = true
+    #expect(model.accept())
+    #expect(!model.hasPendingChanges)
+    #expect(client.setConfigCalls.last?.incognitoMode == true)
+  }
+
+  @Test func unrelatedEditPreservesModeChangesFromConverter() throws {
+    try SystemUtil.withTempUserProfile { _ in
+      try AIConversionSettings(enabled: true).save()
+      let client = ConfigDialogMockClient(config: ConfigHandler.defaultConfig())
+      let model = ConfigDialogModel(client: client)
+      client.config?.incognitoMode = true
+      client.config?.presentationMode = true
+      model.values.suggestionsSize = 5
+      model.apply()
+      #expect(client.setConfigCalls.last?.incognitoMode == true)
+      #expect(client.setConfigCalls.last?.presentationMode == true)
+      #expect(client.setConfigCalls.last?.suggestionsSize == 5)
+      #expect(model.values.incognitoMode)
+      #expect(AIConversionSettings.load().enabled)
+      model.performResetToDefaults()
+      model.apply()
+      #expect(client.setConfigCalls.last?.incognitoMode == false)
+      #expect(!AIConversionSettings.load().enabled)
+    }
   }
 
   @Test func resetToDefaultsAsksAndRestoresDefaults() throws {
-    let model = ConfigDialogModel(client: ConfigDialogMockClient(config: makeNonDefaultConfig()))
-    model.resetToDefaults()
-    let message = try #require(model.pendingMessage)
-    #expect(message.kind == .question)
-    #expect(model.values.incognitoMode)
-    message.onYes?()
-    #expect(model.values == ConfigDialogValues(config: ConfigHandler.defaultConfig()))
-    #expect(model.hasPendingChanges)
+    try SystemUtil.withTempUserProfile { _ in
+      let model = ConfigDialogModel(client: ConfigDialogMockClient(config: makeNonDefaultConfig()))
+      model.resetToDefaults()
+      let message = try #require(model.pendingMessage)
+      #expect(message.kind == .question)
+      #expect(model.values.incognitoMode)
+      message.onYes?()
+      #expect(model.values == ConfigDialogValues(config: ConfigHandler.defaultConfig()))
+      #expect(model.hasPendingChanges)
+    }
   }
 
   @Test func clearUserHistoryAsksThenClearsBoth() {
@@ -187,8 +218,7 @@ private func makeNonDefaultConfig() -> Genmai_Config_Config {
     let model = ConfigDialogModel(client: client)
     model.performClearUserHistory()
     #expect(model.pendingMessage?.kind == .critical)
-    // ClearUserPrediction is not called when ClearUserHistory fails (short circuit).
-    #expect(client.clearUserPredictionCount == 0)
+    #expect(client.clearUserPredictionCount == 1)
   }
 
   @Test func editUserDictionaryOpensApp() {

@@ -15,7 +15,7 @@ import GenmaiCore
 import GenmaiProtocol
 
 /// Posted by the Genmai app process after it changed shared data (config, user dictionary).
-/// The `object` is the command name ("reload", "clear_user_history", "clear_user_prediction").
+/// The `object` is the command name ("reload", "pending_clear").
 public let kReloadNotificationName = Notification.Name("io.github.subdiox.genmai.inputmethod.Japanese.Reload")
 
 @MainActor
@@ -48,7 +48,7 @@ public final class AppSessionBackend: SessionBackend {
       DistributedNotificationCenter.default().postNotificationName(
         kReloadNotificationName, object: command, userInfo: nil, deliverImmediately: true)
     #else
-      ToolCommandQueue.post(command)
+      if command != "pending_clear" { ToolCommandQueue.post(command) }
     #endif
   }
 
@@ -72,17 +72,18 @@ public final class AppSessionBackend: SessionBackend {
     output.errorCode = .sessionSuccess
     switch input.type {
     case .getConfig:
+      ConfigHandler.reload()
       output.config = ConfigHandler.getCopiedConfig()
     case .setConfig:
-      ConfigHandler.setConfig(input.config)
+      guard ConfigHandler.saveConfig(input.config) else { return nil }
       notify("reload")
     case .reload:
       ConfigHandler.reload()
       notify("reload")
-    case .clearUserHistory:
-      notify("clear_user_history")
-    case .clearUserPrediction:
-      notify("clear_user_prediction")
+    case .clearUserHistory, .clearUserPrediction:
+      let name = input.type == .clearUserHistory ? "clear_user_history" : "clear_user_prediction"
+      guard ToolCommandQueue.requestClear(name) else { return nil }
+      notify("pending_clear")
     default:
       break
     }

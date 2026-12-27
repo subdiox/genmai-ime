@@ -117,6 +117,7 @@ public final class GenmaiIMEEnvironment {
       }
     }
     startObservingToolNotifications()
+    (backend as? SessionHandlerBackend)?.processPendingClears()
     if NSApplication.shared.delegate == nil {
       NSApplication.shared.delegate = applicationDelegate
     }

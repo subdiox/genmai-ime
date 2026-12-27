@@ -74,13 +74,13 @@
     override open func viewWillDisappear(_ animated: Bool) {
       super.viewWillDisappear(animated)
       guard let controller else { return }
-      Task { await controller.deactivate() }
+      _ = controller.beginDeactivation()
     }
 
     override open func textDidChange(_ textInput: (any UITextInput)?) {
       super.textDidChange(textInput)
-      // Only the return key type and the like: whether UIKit also calls this after the keyboard's own edits is
-      // not specified, so the composition is not touched here.
+      // Keep marked text for edits within the same document.
+      controller?.checkDocument()
       updateState()
     }
 
@@ -112,6 +112,7 @@
     func unmarkText() { edit { $0.unmarkText() } }
     func adjustTextPosition(byCharacterOffset offset: Int) { edit { $0.adjustTextPosition(byCharacterOffset: offset) } }
     var precedingText: String? { viewController.textDocumentProxy.documentContextBeforeInput }
+    var documentIdentifier: UUID? { viewController.textDocumentProxy.documentIdentifier }
   }
 
   /// What the keyboard view needs to know about the text field and the extension.

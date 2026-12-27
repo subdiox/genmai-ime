@@ -54,11 +54,11 @@ let kMaxAISurroundingLength = AIConversionHook.maxContextLength
 // surrounding text takes too much time. So we set this limitation.
 let kGetSurroundingTextClientLengthLimit = 1000
 
-public let kRomanModeId = "com.apple.inputmethod.Roman"
-public let kKatakanaModeId = "com.apple.inputmethod.Japanese.Katakana"
-public let kHalfWidthKanaModeId = "com.apple.inputmethod.Japanese.HalfWidthKana"
-public let kFullWidthRomanModeId = "com.apple.inputmethod.Japanese.FullWidthRoman"
-public let kHiraganaModeId = "com.apple.inputmethod.Japanese"
+public let kRomanModeId = GenmaiInputMode.roman.rawValue
+public let kKatakanaModeId = GenmaiInputMode.katakana.rawValue
+public let kHalfWidthKanaModeId = GenmaiInputMode.halfKana.rawValue
+public let kFullWidthRomanModeId = GenmaiInputMode.fullRoman.rawValue
+public let kHiraganaModeId = GenmaiInputMode.hiragana.rawValue
 
 public typealias CompositionMode = Genmai_Commands_CompositionMode
 
@@ -134,6 +134,8 @@ public final class GenmaiInputController: ControllerCallback {
   public private(set) var originalString = ""
   /// The position of cursor in the preedit.  If no cursor is found, its value should be -1.
   private var cursorPosition = -1
+  private var lastCommit = ""
+  private var lastCursorOffset = 0
   /// stores the current input mode (Direct or conversion).
   public var mode: CompositionMode = .direct
   /// holds the character for the YEN_SIGN key in JIS keyboard.  This config is
@@ -161,8 +163,8 @@ public final class GenmaiInputController: ControllerCallback {
   public var aiSurroundingTextObserver: (@MainActor (String) -> Void)?
 
   /// Not in Mozc: for a conversion key whose AI result is still being computed, a task to await before the key
-  /// is sent (`AIConversionHook.conversionWait`, bounded by its timeout). Meanwhile this key and the keys after
-  /// it are queued (reported as handled) and sent in order when the wait is over, so no thread ever blocks.
+  /// is sent (`AIConversionHook.conversionWait`, bounded by its timeout). Queue normal text and the first
+  /// confirmation. Keys that may belong to the application flush the queue before synchronous dispatch.
   /// Any other request to the converter (mode switch, commit, commands, candidate clicks) first sends the queued
   /// keys without waiting.
   public var aiConversionGate: (@MainActor (KeyEvent) -> Task<Void, Never>?)?
@@ -274,6 +276,7 @@ public final class GenmaiInputController: ControllerCallback {
 
   public func deactivateServer(_ sender: (any TextInputClient)?) {
     flushQueuedKeys()
+    lastCommit = ""
     outputGeneration += 1
     var clearCommand = RendererCommand()
     clearCommand.type = .update
@@ -388,6 +391,8 @@ public final class GenmaiInputController: ControllerCallback {
   /// Commits the specified text to the current client.
   public func commitText(_ text: String?, client sender: (any TextInputClient)?) {
     guard let text else { return }
+    lastCommit = text
+    lastCursorOffset = 0
     sender?.insertText(text, replacementRange: replacementRange)
     replacementRange = kNotFoundRange
   }
@@ -468,6 +473,20 @@ public final class GenmaiInputController: ControllerCallback {
     }
   }
 
+  private func verifiedCommitRange(_ sender: any TextInputClient) -> NSRange? {
+    let selection = sender.selectedRange()
+    let length = lastCommit.utf16.count
+    let documentLength = sender.length()
+    guard selection.length == 0, selection.location != NSNotFound, selection.location >= length,
+      documentLength != NSNotFound, selection.location <= documentLength
+    else { return nil }
+    let range = NSRange(location: selection.location - length, length: length)
+    guard let text = sender.attributedSubstring(from: range)?.string,
+      text.utf16.elementsEqual(lastCommit.utf16)
+    else { return nil }
+    return range
+  }
+
   /// Processes output fields such as preedit, output text, candidates, and modes.
   public func processOutput(_ output: Output?, client sender: (any TextInputClient)?) {
     guard let output else { return }
@@ -482,30 +501,27 @@ public final class GenmaiInputController: ControllerCallback {
 
     if output.hasResult {
       commitText(output.result.value, client: sender)
+      lastCursorOffset = Int(output.result.cursorOffset)
     }
 
-    // Handles deletion range.  We do not even handle it for some
-    // applications to prevent application crashes.
-    if output.hasDeletionRange && canSelectedRange(clientBundle) {
-      if composedString.length == 0 && replacementRange.location == NSNotFound, let sender {
-        var selectedRange = sender.selectedRange()
-        let deletionRange = output.deletionRange
-        if selectedRange.location != NSNotFound || selectedRange.length != NSNotFound
-          || selectedRange.location + Int(deletionRange.offset) > 0
-        {
-          // The offset is a negative value.  See protocol/commands.proto for
-          // the details.
-          selectedRange.location += Int(deletionRange.offset)
-          selectedRange.length += Int(deletionRange.length)
-          replacementRange = selectedRange
-        }
-      } else {
-        // We have to consider the case that there is already
-        // composition and/or we already set the position of the
-        // composition by replacementRange_.  We do nothing here at this
-        // time because we already found that it will involve several
-        // buggy behaviors with Carbon apps and MS Office.
+    if output.hasDeletionRange {
+      // Mozc counts Unicode scalars. Verify the exact UTF-16 suffix before asking IMK to replace it.
+      let count = Int(output.deletionRange.length)
+      guard canSelectedRange(clientBundle), composedString.length == 0,
+        replacementRange.location == NSNotFound, let sender, count > 0,
+        count == lastCommit.unicodeScalars.count,
+        Int(output.deletionRange.offset) == -count - lastCursorOffset,
+        let range = verifiedCommitRange(sender)
+      else {
+        // The application moved the caret or edited the document. Discard the restored preedit.
+        var command = SessionCommand()
+        command.type = .revert
+        _ = genmaiClient.sendCommand(command)
+        clearCandidates()
+        return
       }
+      replacementRange = range
+      lastCommit = ""
     }
 
     updateComposedString(output.preedit)
@@ -566,13 +582,13 @@ public final class GenmaiInputController: ControllerCallback {
     composedString.deleteCharacters(in: NSRange(location: 0, length: composedString.length))
     cursorPosition = -1
     if let preedit {
-      cursorPosition = Int(preedit.cursor)
       for segment in preedit.segment {
         let highlightAttributes = markAttributes(Int32(kTSMHiliteSelectedConvertedText))
         let underlineAttributes = markAttributes(Int32(kTSMHiliteConvertedText))
         let attributes = segment.annotation == .highlight ? highlightAttributes : underlineAttributes
         composedString.append(NSAttributedString(string: segment.value, attributes: attributes))
       }
+      cursorPosition = utf16Position(Int(preedit.cursor))
     }
     if composedString.length == 0 {
       originalString = ""
@@ -582,6 +598,10 @@ public final class GenmaiInputController: ControllerCallback {
     // Update the composed string of the client applications.
     client?.setMarkedText(
       composedString, selectionRange: selectionRange(), replacementRange: replacementRange)
+  }
+
+  private func utf16Position(_ scalarOffset: Int) -> Int {
+    String(composedString.string.unicodeScalars.prefix(scalarOffset)).utf16.count
   }
 
   public func commitComposition(_ sender: (any TextInputClient)?) {
@@ -643,7 +663,7 @@ public final class GenmaiInputController: ControllerCallback {
     rendererCommand.visible = true
 
     var preeditRect = NSRect.zero
-    let position = Int(rendererCommand.output.candidateWindow.position)
+    let position = utf16Position(Int(rendererCommand.output.candidateWindow.position))
     // Some applications throws error when we call attributesForCharacterIndex.
     if let client {
       var clientData: [AnyHashable: Any]?
@@ -716,13 +736,17 @@ public final class GenmaiInputController: ControllerCallback {
   @discardableResult
   public func fillSurroundingContext(_ context: inout Context, client: any TextInputClient) -> Bool {
     let totalLength = client.length()
-    if totalLength == 0 || totalLength == NSNotFound || totalLength > kGetSurroundingTextClientLengthLimit {
+    if totalLength == 0 {
+      aiSurroundingTextObserver?("")
+      return false
+    }
+    if totalLength < 0 || totalLength == NSNotFound || totalLength > kGetSurroundingTextClientLengthLimit {
       return false
     }
     let selectedRange = client.selectedRange()
-    if selectedRange.location == NSNotFound || selectedRange.length == NSNotFound {
-      return false
-    }
+    guard selectedRange.location >= 0, selectedRange.location <= totalLength,
+      selectedRange.length >= 0, selectedRange.length <= totalLength - selectedRange.location
+    else { return false }
     var precedingRange = NSRange(location: 0, length: selectedRange.location)
     if selectedRange.location > kMaxSurroundingLength {
       precedingRange = NSRange(
@@ -734,7 +758,11 @@ public final class GenmaiInputController: ControllerCallback {
     if let aiSurroundingTextObserver {
       let length = min(selectedRange.location, kMaxAISurroundingLength)
       let range = NSRange(location: selectedRange.location - length, length: length)
-      aiSurroundingTextObserver(client.attributedSubstring(from: range)?.string ?? "")
+      if length == 0 {
+        aiSurroundingTextObserver("")
+      } else if let text = client.attributedSubstring(from: range)?.string {
+        aiSurroundingTextObserver(text)
+      }
     }
     return true
   }
@@ -750,6 +778,11 @@ public final class GenmaiInputController: ControllerCallback {
     // for mode switch because some text area such like iPhoto person
     // name editor does not call setValue:forTag:client: method.
     if event.type == .keyDown {
+      if keyCodeMap.isModeSwitchingKey(event)
+        || !event.modifierFlags.intersection([.command, .control, .option]).isEmpty
+      {
+        flushQueuedKeys()
+      }
       // TIS can reactivate this client without IMK sending setValue. Read the
       // selection on the first key, after the source switch has settled.
       if needsModeSync {
@@ -800,9 +833,18 @@ public final class GenmaiInputController: ControllerCallback {
 
     // Get the Mozc key event
     guard var keyEvent = keyCodeMap.getGenmaiKeyEvent(event) else {
+      if event.type == .keyDown { flushQueuedKeys() }
       // Modifier flags change (not submitted to the server yet), or
       // unsupported key pressed.
       return false
+    }
+
+    if !queuedKeys.isEmpty {
+      // A queued event cannot subsequently be returned to the application. Only defer normal
+      // text and the first confirmation of a pending conversion. Resolve all others synchronously.
+      let typing = keyEvent.hasKeyCode && isPrint(keyEvent.keyCode) && !keyEvent.hasSpecialKey
+      let confirm = queuedKeys.count == 1 && keyEvent.specialKey == .enter && keyEvent.modifierKeys.isEmpty
+      if !typing && !confirm { flushQueuedKeys() }
     }
 
     // If the key event is turn on event, the key event has to be sent
@@ -942,8 +984,6 @@ public final class GenmaiInputController: ControllerCallback {
     keys.forEach(sendQueued)
   }
 
-  /// A queued key that Mozc does not consume cannot be passed back to the application any more; during a
-  /// composition (the only time keys are queued) Mozc consumes practically every key.
   private func sendQueued(_ queued: QueuedKey) {
     guard let output = genmaiClient.sendKey(queued.key, context: queued.context) else { return }
     processOutput(output, client: queued.sender)

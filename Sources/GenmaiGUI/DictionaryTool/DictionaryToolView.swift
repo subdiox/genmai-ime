@@ -98,7 +98,14 @@
       .sheet(item: $model.prompt) { prompt in
         PromptSheet(prompt: prompt) { text in model.completePrompt(prompt, text: text) }
       }
-      .onDisappear { model.close() }
+      .onDisappear {
+        while !model.close() {
+          if model.pendingMessage?.retrySavingOnClose() != true {
+            model.discardAndClose()
+            break
+          }
+        }
+      }
       .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
         // When application focus leaves, save so that the new dictionary can be loaded (the Qt version delays
         // OnDeactivate by 200 msec so that pending edits are committed first).

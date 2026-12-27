@@ -10,6 +10,7 @@ import Testing
 /// A text field: the committed text before the cursor and the marked text.
 @MainActor
 final class FakeTextDocument: KeyboardTextDocument {
+  var documentIdentifier: UUID? = UUID()
   var text = ""
   var marked = ""
   var cursorMoves: [Int] = []
@@ -71,6 +72,59 @@ struct KeyboardControllerTests {
         controller.document = document
         controller.activate(settings: settings)
         try body(controller, document)
+      }
+    }
+  }
+
+  @Test func changingDocumentFinishesQueuedKeysOnlyOnce() async throws {
+    let path = try #require(MockDataManager.defaultDataPath)
+    await SystemUtil.withTempUserProfile { _ in
+      await ConfigHandler.withScopedHandlerForTesting {
+        let hook = AIConversionHook(
+          augmenter: PendingSuggestion(Task { false }), settings: AIConversionSettings(enabled: true))
+        let controller = KeyboardController(engine: IosEngine(dataFilePath: path, aiHook: hook))
+        let first = FakeTextDocument()
+        let next = FakeTextDocument()
+        controller.document = first
+        controller.activate(settings: KeyboardSettings())
+        controller.input("あ")
+        controller.perform(.space)
+        controller.input("い")
+        controller.documentChangedExternally()
+        controller.document = next
+        await Task.yield()
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(first.text.hasSuffix("い"))
+        #expect(first.marked.isEmpty)
+        #expect(next.text.isEmpty)
+        #expect(next.marked.isEmpty)
+      }
+    }
+  }
+
+  @Test func changedProxyNeverReceivesThePreviousFieldsKeys() async throws {
+    let path = try #require(MockDataManager.defaultDataPath)
+    await SystemUtil.withTempUserProfile { _ in
+      await ConfigHandler.withScopedHandlerForTesting {
+        let hook = AIConversionHook(
+          augmenter: PendingSuggestion(Task { false }), settings: AIConversionSettings(enabled: true))
+        let controller = KeyboardController(engine: IosEngine(dataFilePath: path, aiHook: hook))
+        let proxy = FakeTextDocument()
+        controller.document = proxy
+        controller.activate(settings: KeyboardSettings())
+        controller.input("あ")
+        controller.perform(.space)
+        controller.input("い")
+        proxy.documentIdentifier = UUID()
+        proxy.marked = ""
+        proxy.text = "別欄"
+        #expect(controller.checkDocument())
+        #expect(!controller.isComposing)
+        try? await Task.sleep(for: .milliseconds(30))
+        #expect(proxy.text == "別欄")
+        #expect(proxy.marked.isEmpty)
+        controller.input("う")
+        #expect(proxy.marked == "う")
       }
     }
   }
@@ -265,8 +319,8 @@ struct KeyboardControllerTests {
     }
   }
 
-  @Test func toolCommandQueue() throws {
-    try SystemUtil.withTempUserProfile { _ in
+  @Test func toolCommandQueue() {
+    SystemUtil.withTempUserProfile { _ in
       #expect(ToolCommandQueue.take().isEmpty)
       ToolCommandQueue.post("reload")
       ToolCommandQueue.post("clear_user_history")

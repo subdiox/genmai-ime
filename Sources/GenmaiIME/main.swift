@@ -11,7 +11,6 @@
 // AI conversion is enabled in ai_conversion.json (config dialog > AI).
 
 import AppKit
-import Carbon
 import GenmaiAIClient
 import GenmaiBase
 import GenmaiClient
@@ -20,52 +19,12 @@ import GenmaiMac
 import GenmaiProtocol
 @preconcurrency import InputMethodKit
 
-/// Register the bundle and preserve the selected source on updates.
-@MainActor
-func registerInputSource() {
-  let bundle = Bundle.main
-  let status = TISRegisterInputSource(bundle.bundleURL as CFURL)
-  if status != noErr { print("Genmai registration returned \(status)") }
-
-  guard let bundleID = bundle.bundleIdentifier else {
-    return
-  }
-  guard let sourceList = TISCreateInputSourceList(nil, true)?.takeRetainedValue() as? [TISInputSource]
-  else {
-    return
-  }
-  for inputSource in sourceList {
-    guard let idPointer = TISGetInputSourceProperty(inputSource, kTISPropertyInputSourceID) else {
-      continue
-    }
-    let sourceID = Unmanaged<CFString>.fromOpaque(idPointer).takeUnretainedValue() as String
-    if sourceID != bundleID {
-      continue
-    }
-    if let enabledPointer = TISGetInputSourceProperty(inputSource, kTISPropertyInputSourceIsEnabled) {
-      let isEnabled = Unmanaged<CFBoolean>.fromOpaque(enabledPointer).takeUnretainedValue()
-      if CFBooleanGetValue(isEnabled) {
-        // Preserve the active input source on updates.
-        InputModeSetup.configure(installing: true)
-        return
-      }
-    }
-    let result = TISEnableInputSource(inputSource)
-    guard result == noErr else {
-      print("Genmai parent enable failed: \(result)")
-      return
-    }
-    InputModeSetup.configure(installing: true)
-    TISSelectInputSource(inputSource)
-    break
-  }
-}
-
 let kUsage = """
   Usage: GenmaiIME [--register_input_source | --verify_input_sources | --self_test | --help]
     (no option)              run the input method (started by the system from Genmai.app)
     --register_input_source  register and enable the input source of this bundle, then exit
     --verify_input_sources   check enabled modes for this bundle, then exit
+    --update                 preserve existing input sources during installation
     --self_test              load the conversion engine, convert sample inputs, print timings, then exit
   """
 
@@ -264,11 +223,11 @@ func runInputMethod() -> Int32 {
     }
   }
   if arguments.contains("--register_input_source") {
-    registerInputSource()
-    return 0
+    _ = NSApplication.shared
+    return InputModeSetup.register(updating: arguments.contains("--update")) ? 0 : 1
   }
   if arguments.contains("--verify_input_sources") {
-    return InputModeSetup.verify() ? 0 : 1
+    return InputModeSetup.verify(updating: arguments.contains("--update")) ? 0 : 1
   }
   if arguments.contains("--verify_network_sandbox") {
     return verifyNetworkSandbox() ? 0 : 1
@@ -322,15 +281,7 @@ func runInputMethod() -> Int32 {
   let checker = GenmaiUpdateChecker()
   checker.start()
 
-  // System Settings may add the first mode while the IME is already running.
-  InputModeSetup.configure()
-  let modeObserver = DistributedNotificationCenter.default().addObserver(
-    forName: Notification.Name(kTISNotifyEnabledKeyboardInputSourcesChanged as String),
-    object: nil, queue: .main
-  ) { _ in
-    Task { @MainActor in InputModeSetup.configure() }
-  }
-  withExtendedLifetime((server, checker, modeObserver)) {
+  withExtendedLifetime((server, checker)) {
     NSApplication.shared.run()
   }
   return 0

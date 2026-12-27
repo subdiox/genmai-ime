@@ -81,6 +81,9 @@ public final class Candidate {
 
   /// Attributes of this candidate. Can set multiple attributes
   /// defined in `Attribute`.
+  // The history rewriter can confirm the dictionary default without moving it.
+  // This is transient and does not change Mozc's serialized attributes.
+  package var preferredByHistory = false
   public var attributes: UInt32 = 0
 
   /// lid of left-most node
@@ -155,6 +158,7 @@ public final class Candidate {
     cost = other.cost
     wcost = other.wcost
     structureCost = other.structureCost
+    preferredByHistory = other.preferredByHistory
     attributes = other.attributes
     lid = other.lid
     rid = other.rid
@@ -195,6 +199,7 @@ public final class Candidate {
     lid = 0
     rid = 0
     usageId = 0
+    preferredByHistory = false
     attributes = 0
     style = .defaultStyle
     command = .defaultCommand

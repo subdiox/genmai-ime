@@ -1,34 +1,117 @@
-import Foundation
+import GenmaiClient
 import Testing
+
 @testable import GenmaiMac
 
 @MainActor
-@Test func defaultModesAreAddedOncePerSetup() throws {
-  let suite = UUID().uuidString
-  let prefs = try #require(UserDefaults(suiteName: suite))
-  defer { prefs.removePersistentDomain(forName: suite) }
-  let modes = ["hiragana", "katakana", "halfKana", "fullRoman", "roman"]
-  func missing(_ enabled: Set<String>) -> [String] {
-    InputModeSetup.missing(defaults: modes, enabled: enabled, preferences: prefs)
-  }
-  #expect(missing([]).isEmpty)
-  #expect(missing(["katakana"]) == modes.filter { $0 != "katakana" })
-  #expect(missing(Set(modes)).isEmpty)
-  prefs.set(true, forKey: InputModeSetup.preference)
-  #expect(missing(["hiragana"]).isEmpty)
-  #expect(missing([]).isEmpty)
-  #expect(missing(["hiragana"]) == Array(modes.dropFirst()))
-}
+@Suite struct InputModeSetupTests {
+  typealias Mode = GenmaiInputMode
+  typealias Action = SystemInputModes.Action
 
-@MainActor
-@Test func registrationOnlyExtendsTheUsersExistingGenmaiModes() {
-  let other = ["Bundle ID": "other", "InputSourceKind": "Input Mode", "Input Mode": "kana"]
-  let first = ["Bundle ID": "genmai", "InputSourceKind": "Input Mode", "Input Mode": "roman"]
-  func additions(_ entries: [[String: String]]) -> [[String: String]] {
-    InputModeSetup.additions(entries, id: "genmai", modes: ["kana", "roman"])
+  private final class Fake {
+    var state = SystemInputModes.State()
+    var actions: [Action] = []
+    var ignored: Set<Mode> = []
+    var rejectSelection = false
+    var autoEnable = false
+
+    init(enabled: Set<Mode> = [], selected: Mode? = nil) {
+      state.parentEnabled = !enabled.isEmpty
+      state.available = Set(Mode.allCases)
+      state.selectable = state.available
+      state.enabled = enabled
+      state.selected = selected
+    }
+
+    @MainActor
+    var sources: SystemInputModes {
+      SystemInputModes(
+        read: { self.state },
+        perform: { action in
+          self.actions.append(action)
+          switch action {
+          case .enableParent:
+            self.state.parentEnabled = true
+            if self.autoEnable { self.state.enabled = self.state.available }
+          case .enable(let mode):
+            if !self.ignored.contains(mode) { self.state.enabled.insert(mode) }
+          case .disable(let mode):
+            self.state.enabled.remove(mode)
+          case .select(let mode):
+            guard !self.rejectSelection else { return false }
+            self.state.selected = mode
+          }
+          return true
+        })
+    }
   }
-  #expect(additions([other]).isEmpty)
-  let new = additions([other, first])
-  #expect(new == [["Bundle ID": "genmai", "InputSourceKind": "Input Mode", "Input Mode": "kana"]])
-  #expect(additions([other, first] + new).isEmpty)
+
+  @Test func freshInstallSelectsHiraganaAfterEnablingChildren() {
+    let fake = Fake()
+    #expect(InputModeSetup.configure(fake.sources, updating: false))
+    #expect(fake.actions == [.enableParent] + Mode.allCases.map(Action.enable) + [.select(.hiragana)])
+    #expect(InputModeSetup.isValid(fake.state, updating: false))
+  }
+
+  @Test func unifiedRegistrationDoesNotRepeatRequests() {
+    let fake = Fake()
+    fake.autoEnable = true
+    #expect(InputModeSetup.configure(fake.sources, updating: false))
+    #expect(fake.actions == [.enableParent, .select(.hiragana)])
+  }
+
+  @Test func neverSelectsUnavailableOrUnselectableMode() {
+    let fake = Fake()
+    fake.ignored = [.hiragana]
+    fake.state.selectable.remove(.katakana)
+    #expect(InputModeSetup.configure(fake.sources, updating: false))
+    #expect(fake.actions.last == .select(.halfKana))
+    let denied = Fake()
+    denied.ignored = Set(Mode.allCases)
+    #expect(!InputModeSetup.configure(denied.sources, updating: false))
+    #expect(!InputModeSetup.isValid(denied.state, updating: false))
+    #expect(denied.state.selected == nil)
+  }
+
+  @Test func upgradeAndRepeatedRegistrationKeepExistingSelectionAndSubset() {
+    let fake = Fake(enabled: [.hiragana, .roman], selected: .roman)
+    #expect(InputModeSetup.configure(fake.sources, updating: true))
+    #expect(InputModeSetup.configure(fake.sources, updating: false))
+    #expect(InputModeSetup.isValid(fake.state, updating: true))
+    #expect(fake.actions.isEmpty)
+  }
+
+  @Test func upgradeDoesNotRestoreRemovedInputMethod() {
+    let fake = Fake()
+    #expect(InputModeSetup.configure(fake.sources, updating: true))
+    #expect(InputModeSetup.isValid(fake.state, updating: true))
+    #expect(!InputModeSetup.isValid(fake.state, updating: false))
+    #expect(fake.actions.isEmpty)
+  }
+
+  @Test func switchBeforeDisablingCurrentMode() {
+    let fake = Fake(enabled: [.hiragana, .roman], selected: .roman)
+    #expect(fake.sources.setEnabled(false, for: .roman))
+    #expect(fake.actions == [.select(.hiragana), .disable(.roman)])
+    #expect(!fake.sources.setEnabled(false, for: .hiragana))
+    #expect(fake.state.enabled == [.hiragana])
+    #expect(fake.sources.setEnabled(true, for: .halfKana))
+    #expect(fake.state.selected == .hiragana)
+  }
+
+  @Test func keepSelectedSourceWhenSwitchFails() {
+    let fake = Fake(enabled: [.hiragana, .katakana], selected: .hiragana)
+    fake.rejectSelection = true
+    #expect(!fake.sources.setEnabled(false, for: .hiragana))
+    #expect(fake.actions == [.select(.katakana)])
+    #expect(fake.state.enabled == [.hiragana, .katakana])
+  }
+
+  @Test func externalSourceAndOtherModesAreNotChanged() {
+    let fake = Fake(enabled: [.katakana, .fullRoman])
+    #expect(fake.sources.setEnabled(false, for: .katakana))
+    #expect(fake.sources.setEnabled(false, for: .katakana))
+    #expect(fake.actions == [.disable(.katakana)])
+    #expect(fake.state.selected == nil)
+  }
 }

@@ -16,6 +16,29 @@ import Testing
 private typealias Config = Genmai_Config_Config
 
 @Suite(.scopedConfigEnvironment) struct ConfigHandlerTest {
+  @Test func reloadInvalidatesPreviousWriteAndFailedSaveCanRetry() throws {
+    let tempDir = makeTempDirectoryOrDie()
+    defer { withExtendedLifetime(tempDir) {} }
+    let directory = FileUtil.joinPath(tempDir.path, "settings")
+    let path = FileUtil.joinPath(directory, "config.db")
+    let app = ConfigHandlerImpl()
+    let ime = ConfigHandlerImpl()
+    app.setConfigFileName(path)
+    ime.setConfigFileName(path)
+    var config = ConfigHandler.defaultConfig()
+    config.incognitoMode = true
+    #expect(!app.setConfig(config))
+    #expect(!app.getSharedConfig().incognitoMode)
+    try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: false)
+    #expect(app.setConfig(config))
+    #expect(ime.setConfig(ConfigHandler.defaultConfig()))
+    app.reload()
+    #expect(!app.getSharedConfig().incognitoMode)
+    #expect(app.setConfig(config))
+    ime.reload()
+    #expect(ime.getSharedConfig().incognitoMode)
+  }
+
   @Test func setConfig() throws {
     var input = Config()
     var output = Config()

@@ -134,23 +134,32 @@
     public init(client: any GenmaiClientProtocol, settingsURL: URL = AIConversionSettings.fileURL) {
       self.client = client
       self.settingsURL = settingsURL
-      if AIConversionSettings.load(from: settingsURL).enabled
-        && AIModelStatus.check(AIConversionSettings.load(from: settingsURL).resolvedModelDirectory).isFound
-      {
+      let settings = AIConversionSettings.load(from: settingsURL)
+      if settings.enabled && AIModelStatus.check(settings.resolvedModelDirectory).isFound {
         aiState = .enabled
       }
     }
 
-    /// Installs the newest model (unless the installed one is current) and turns AI conversion on.
+    /// Shared by the welcome window and `genmai model install`. Only enable AI after Core ML is ready.
+    package func installAndEnableAI(progress: @escaping @Sendable (AIModelInstaller.Phase) -> Void) async throws {
+      let settings = AIConversionSettings.load(from: settingsURL)
+      let directory = settings.resolvedModelDirectory
+      let release = try await releaseFetcher(settings.modelSize)
+      if AIModelStatus.check(directory).needsInstall(release) {
+        try await installer(release, directory, progress)
+      }
+      try Task.checkCancellation()
+      // The user can edit other preferences while the download is in progress.
+      var current = AIConversionSettings.load(from: settingsURL)
+      guard current.resolvedModelDirectory == directory else { throw CancellationError() }
+      current.enabled = true
+      try current.save(to: settingsURL)
+      _ = client.reload()
+    }
+
     public func enableAI() {
       guard task == nil, !aiState.isBusy, aiState != .enabled else { return }
       aiState = .checking
-      let settingsURL = settingsURL
-      var settings = AIConversionSettings.load(from: settingsURL)
-      let directory = settings.resolvedModelDirectory
-      let size = settings.modelSize
-      let fetcher = releaseFetcher
-      let installer = installer
       // Progress arrives for every network chunk: forward it only when the shown permille changes.
       let lastShown = Mutex<Int64>(-1)
       let report: @Sendable (AIModelInstaller.Phase) -> Void = { [weak self] phase in
@@ -178,21 +187,16 @@
         }
       }
       task = Task { [weak self] in
+        guard let self else { return }
         do {
-          let release = try await fetcher(size)
-          if AIModelStatus.check(directory).needsInstall(release) {
-            try await installer(release, directory, report)
-          }
-          settings.enabled = true
-          try settings.save(to: settingsURL)
-          _ = self?.client.reload()
-          self?.aiState = .enabled
+          try await installAndEnableAI(progress: report)
+          aiState = .enabled
         } catch is CancellationError {
-          self?.aiState = .off
+          aiState = .off
         } catch {
-          self?.aiState = .failed("\(error)")
+          aiState = .failed("\(error)")
         }
-        self?.task = nil
+        task = nil
       }
     }
 

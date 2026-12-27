@@ -77,6 +77,50 @@ import Testing
     #expect(!AIConversionSettings.load(from: dir.settings).enabled)
   }
 
+  @Test func modelCommandReusesCurrentReleaseAndKeepsOtherSettings() async throws {
+    let dir = TempDir()
+    let url = dir.settings
+    let path = dir.model.path
+    try AIConversionSettings(modelDirectory: path).save(to: url)
+    try FileManager.default.createDirectory(at: dir.model, withIntermediateDirectories: true)
+    for name in AIModelStatus.requiredFiles {
+      try Data().write(to: dir.model.appending(path: name))
+    }
+    try Self.release.info.save(to: dir.model)
+    let client = ConfigDialogMockClient()
+    let model = WelcomeModel(client: client, settingsURL: url)
+    model.releaseFetcher = { _ in
+      try AIConversionSettings(candidateCount: 3, modelDirectory: path).save(to: url)
+      return Self.release
+    }
+    model.installer = { _, _, _ in Issue.record("The current model should not be downloaded again") }
+    try await model.installAndEnableAI { _ in }
+    #expect(
+      AIConversionSettings.load(from: url)
+        == AIConversionSettings(enabled: true, candidateCount: 3, modelDirectory: path))
+    #expect(client.reloadCount == 1)
+  }
+
+  @Test func modelCommandDoesNotEnableAIWhenPreparationFails() async throws {
+    let dir = TempDir()
+    let url = dir.settings
+    let settings = AIConversionSettings(modelDirectory: dir.model.path)
+    try settings.save(to: url)
+    let client = ConfigDialogMockClient()
+    let model = WelcomeModel(client: client, settingsURL: url)
+    model.releaseFetcher = { _ in Self.release }
+    model.installer = { _, _, progress in
+      progress(.preparing)
+      #expect(!AIConversionSettings.load(from: url).enabled)
+      throw AIModelInstallError.badModel("preparation failed")
+    }
+    await #expect(throws: AIModelInstallError.self) {
+      try await model.installAndEnableAI { _ in }
+    }
+    #expect(AIConversionSettings.load(from: url) == settings)
+    #expect(client.reloadCount == 0)
+  }
+
   @Test(arguments: ["genmai.mlmodelc", "genmai_0.mlmodelc", "genmai.mlpackage", "reader.mlmodelc"])
   func upgradeNoticeRequiresAnEnabledLegacyInstallation(program: String) throws {
     let dir = TempDir()

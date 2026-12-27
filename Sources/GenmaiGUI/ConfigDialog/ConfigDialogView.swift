@@ -106,7 +106,12 @@
       .sheet(item: $model.activeEditor) { editor in
         ConfigDialogEditorSheet(editor: editor, model: model)
       }
-      .onDisappear { model.savePendingChanges() }
+      .onDisappear {
+        model.savePendingChanges()
+        while model.hasPendingChanges, !model.hasEmptyCustomKeymap, model.pendingMessage?.retrySavingOnClose() == true {
+          model.savePendingChanges()
+        }
+      }
     }
   }
 
@@ -265,14 +270,18 @@
             Text(verbatim: settingsText("Reset"))
             Text(verbatim: settingsText("Personalization data and input history are kept."))
           }
-          LabeledContent {
-            Button(settingsText("Uninstall [ProductName]…")) { UninstallerLauncher.open() }
-              .disabled(UninstallerLauncher.url == nil)
-          } label: {
-            Text(verbatim: settingsText("Uninstall"))
-            Text(
-              verbatim: settingsText(
-                "Removes [ProductName]. You choose whether your dictionary, learning data and settings go too."))
+          if model.appUpdate.managedByHomebrew {
+            HomebrewCommandView(action: .uninstall)
+          } else {
+            LabeledContent {
+              Button(settingsText("Uninstall [ProductName]…")) { UninstallerLauncher.open() }
+                .disabled(UninstallerLauncher.url == nil)
+            } label: {
+              Text(verbatim: settingsText("Uninstall"))
+              Text(
+                verbatim: settingsText(
+                  "Removes [ProductName]. You choose whether your dictionary, learning data and settings go too."))
+            }
           }
         }
       }
@@ -323,6 +332,7 @@
 
     var body: some View {
       Form {
+        InputModesSection()
         Section {
           ConfigToggle(
             label: settingsText("Switch to halfwidth automatically"),

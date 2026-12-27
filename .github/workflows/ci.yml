@@ -172,12 +172,18 @@ jobs:
           echo "$API_KEY_BASE64" | base64 --decode > "$ASC_API_KEY_PATH"
           Tools/make_installer_pkg.sh --release
           shasum -a 256 build/Genmai.pkg
+          {
+            echo '### Homebrew cask for the notarized package'
+            echo '```ruby'
+            cat build/homebrew/Casks/genmai.rb
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload to the release
         if: github.event_name == 'release' && github.event.action == 'published'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" build/Genmai.pkg --clobber
+        run: gh release upload "$GITHUB_REF_NAME" build/Genmai.pkg
 
       - name: Remove the signing keychain and the API key
         if: always() && github.event_name == 'release' && github.event.action == 'published'

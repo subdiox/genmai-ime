@@ -1,0 +1,26 @@
+cask "genmai" do
+  version "@@@GENMAI_VERSION@@@"
+  sha256 "@@@GENMAI_SHA256@@@"
+
+  url "https://github.com/subdiox/genmai-ime/releases/download/v#{version}/Genmai.pkg"
+  name "Genmai"
+  desc "Japanese input method with optional on-device AI conversion"
+  homepage "https://github.com/subdiox/genmai-ime"
+
+  depends_on arch: :arm64
+  depends_on macos: :sequoia
+
+  pkg "Genmai.pkg"
+  command_wrapper "genmai",
+                  executable: "/Library/Input Methods/Genmai.app/Contents/Resources/Genmai.app/Contents/MacOS/Genmai",
+                  args:       ["--cli"]
+
+  uninstall pkgutil: "^io\\.github\\.subdiox\\.genmai\\.pkg$"
+
+  caveats <<~EOS
+    AI 変換を使うには、次のコマンドでモデルをダウンロードしてください。
+      genmai model install
+
+    準備が完了すると AI 変換がオンになります。辞書変換だけならダウンロードは不要です。
+  EOS
+end

@@ -261,9 +261,7 @@ public final class InProcessClient: GenmaiClientProtocol {
     initInput(&input)
     input.type = .setConfig
     input.config = config
-    if call(input) == nil {
-      return false
-    }
+    guard call(input)?.errorCode == .sessionSuccess else { return false }
     directModeKeys = directModeKeysExtractor(config)
     return true
   }
@@ -348,7 +346,7 @@ public final class InProcessClient: GenmaiClientProtocol {
     var input = Input()
     initInput(&input)
     input.type = type
-    return call(input) != nil
+    return call(input)?.errorCode == .sessionSuccess
   }
 
   private func call(_ input: Input) -> Output? {

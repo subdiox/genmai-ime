@@ -129,6 +129,72 @@ final class IMEFixture {
 @MainActor
 @Suite(.serialized, .enabled(if: ossDataAvailable, "Data/genmai.data is missing (run Tools/build_oracle.sh)"))
 struct IMEIntegrationTests {
+  @Test func aQueuedConversionDoesNotSwallowReturnOrArrowKeys() async throws {
+    try await withIMEEnvironment {
+      let ime = try IMEFixture()
+      let (stream, release) = AsyncStream<Void>.makeStream()
+      let wait = Task { for await _ in stream { break } }
+      ime.controller.aiConversionGate = { $0.specialKey == .space ? wait : nil }
+      ime.type("hashi")
+      #expect(ime.space())
+      #expect(ime.enter())
+      #expect(!ime.enter())
+      #expect(!ime.press(kVK_LeftArrow, "\u{f702}"))
+      release.finish()
+      await wait.value
+      await Task.yield()
+      #expect(ime.textClient.getCounter("insertText:replacementRange:") == 1)
+      #expect(ime.marked.isEmpty)
+    }
+  }
+
+  @Test func macRangesUseUTF16AndRejectUnverifiedEdits() async throws {
+    try await withIMEEnvironment {
+      let ime = try IMEFixture()
+      let client = ime.textClient
+      for text in ["𠮷", "😀", "葛\u{E0100}", "か\u{3099}"] {
+        var output = Output()
+        output.consumed = true
+        output.preedit.segment = [.with { $0.value = text }]
+        output.preedit.cursor = UInt32(text.unicodeScalars.count)
+        ime.controller.commitText(text, client: client)
+        client.attributedString = NSAttributedString(string: "前" + text)
+        client.expectedRange = NSRange(location: 1 + text.utf16.count, length: 0)
+        output.deletionRange.length = Int32(text.unicodeScalars.count)
+        output.deletionRange.offset = -output.deletionRange.length
+        ime.controller.processOutput(output, client: client)
+        #expect(ime.controller.selectionRange() == NSRange(location: text.utf16.count, length: 0))
+        #expect(ime.controller.replacementRange == NSRange(location: 1, length: text.utf16.count))
+        ime.controller.updateComposedString(nil)
+      }
+      ime.controller.commitText("あいう", client: client)
+      client.attributedString = NSAttributedString(string: "あいえ")
+      var invalid = Output()
+      invalid.consumed = true
+      invalid.deletionRange.offset = -3
+      invalid.deletionRange.length = 3
+      invalid.preedit.segment = [.with { $0.value = "あ" }]
+      for position in [1, 3, 4, NSNotFound] {
+        client.expectedRange = NSRange(location: position, length: 0)
+        ime.controller.processOutput(invalid, client: client)
+        #expect(ime.controller.replacementRange.location == NSNotFound)
+        #expect(ime.marked.isEmpty)
+      }
+    }
+  }
+
+  @Test func emptyDocumentResetsAIContext() async throws {
+    try await withIMEEnvironment {
+      let ime = try IMEFixture()
+      var observed: String?
+      ime.controller.aiSurroundingTextObserver = { observed = $0 }
+      var context = Context()
+      ime.textClient.attributedString = NSAttributedString(string: "")
+      ime.controller.fillSurroundingContext(&context, client: ime.textClient)
+      #expect(observed == "")
+    }
+  }
+
   @Test func returnFromABCWithoutModeNotification() async throws {
     try await withIMEEnvironment {
       final class Selection { var mode: String? }

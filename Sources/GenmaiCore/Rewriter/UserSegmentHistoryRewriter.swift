@@ -720,7 +720,10 @@ public final class UserSegmentHistoryRewriter: RewriterInterface {
 
       // absl::c_stable_sort(scores, std::greater<ScoreCandidate>())
       scores = stableSorted(scores) { $0.score > $1.score }
-      modified = sortCandidates(scores, segment) || modified
+      if sortCandidates(scores, segment) {
+        modified = true
+        segment.mutableCandidate(0).preferredByHistory = true
+      }
       if segment.candidate(0).attributes & Attribute.bestCandidate == 0 {
         segment.mutableCandidate(0).attributes |= Attribute.userSegmentHistoryRewriter
       }

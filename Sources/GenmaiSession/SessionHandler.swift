@@ -107,8 +107,8 @@ public final class SessionHandler {
 
   // config_, request_, and key_map_manager_ are shared with the sessions and
   // updated dynamically via the setter methods.
-  private(set) var request: Genmai_Commands_Request
-  private(set) var config: Genmai_Config_Config
+  package private(set) var request: Genmai_Commands_Request
+  package private(set) var config: Genmai_Config_Config
   private(set) var keyMapManager: KeyMapManager
 
   private var bitgen = SystemRandomNumberGenerator()
@@ -249,12 +249,10 @@ public final class SessionHandler {
 
   private func clearUserHistory(_ command: inout Genmai_Commands_Command) -> Bool {
     engine.clearUserHistory()
-    return true
   }
 
   private func clearUserPrediction(_ command: inout Genmai_Commands_Command) -> Bool {
     engine.clearUserPrediction()
-    return true
   }
 
   private func addUserHistory(_ command: inout Genmai_Commands_Command) -> Bool {
@@ -277,9 +275,7 @@ public final class SessionHandler {
     }
 
     command.output.config = command.input.config
-    maybeUpdateConfig(&command)
-
-    return true
+    return maybeUpdateConfig(&command)
   }
 
   /// Updates all the sessions by UpdateSessions() with given |request|.
@@ -368,13 +364,13 @@ public final class SessionHandler {
   }
 
   /// Updates the config, if the |command| contains the config.
-  private func maybeUpdateConfig(_ command: inout Genmai_Commands_Command) {
-    if !command.output.hasConfig {
-      return
+  private func maybeUpdateConfig(_ command: inout Genmai_Commands_Command) -> Bool {
+    guard command.output.hasConfig else { return true }
+    guard ConfigHandler.saveConfig(command.output.config) else {
+      command.output.clearConfig()
+      return false
     }
-
-    ConfigHandler.setConfig(command.output.config)
-    _ = reload(&command)
+    return reload(&command)
   }
 
   private func lookupSession(_ id: SessionID) -> Session? {
@@ -394,8 +390,7 @@ public final class SessionHandler {
       return false
     }
     session.sendKey(&command)
-    maybeUpdateConfig(&command)
-    return true
+    return maybeUpdateConfig(&command)
   }
 
   private func testSendKey(_ command: inout Genmai_Commands_Command) -> Bool {
@@ -415,8 +410,7 @@ public final class SessionHandler {
       return false
     }
     session.sendCommand(&command)
-    maybeUpdateConfig(&command)
-    return true
+    return maybeUpdateConfig(&command)
   }
 
   /// Replaces engine_ with a new instance if it is ready.

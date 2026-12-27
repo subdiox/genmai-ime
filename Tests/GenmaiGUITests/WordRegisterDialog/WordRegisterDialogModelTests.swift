@@ -14,6 +14,21 @@ import Testing
     GUILanguage.setOverride(.english)
   }
 
+  @Test func retryAfterFailedSaveDoesNotDuplicateWord() throws {
+    try withTempDictionaryFile { path in
+      let (client, _) = makeRecordingClient()
+      let model = WordRegisterDialogModel(
+        client: client, initialWord: "試験", initialReading: "しけん", storage: UserDictionaryStorage(path))
+      try FileManager.default.createDirectory(atPath: path + ".tmp", withIntermediateDirectories: false)
+      #expect(!model.accept())
+      try FileManager.default.removeItem(atPath: path + ".tmp")
+      #expect(model.accept())
+      let reloaded = UserDictionaryStorage(path)
+      try reloaded.load()
+      #expect(reloaded.proto.dictionaries[0].entries.map(\.value) == ["試験"])
+    }
+  }
+
   @Test func defaultsAndValidation() throws {
     try withTempDictionaryFile { path in
       let (client, backend) = makeRecordingClient()

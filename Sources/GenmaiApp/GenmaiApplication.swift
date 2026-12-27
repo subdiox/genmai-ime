@@ -62,6 +62,17 @@ extension String {
 }
 
 @main
+enum GenmaiEntryPoint {
+  @MainActor
+  static func main() {
+    // Handle Homebrew's command before SwiftUI creates an application or consumes a pending dialog request.
+    if CommandLine.arguments.dropFirst().first == "--cli" {
+      GenmaiCLI.run(Array(CommandLine.arguments.dropFirst(2)))
+    }
+    GenmaiApplication.main()
+  }
+}
+
 struct GenmaiApplication: App {
   @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
   private let mode: AppScreen
@@ -73,6 +84,7 @@ struct GenmaiApplication: App {
       exit(-1)
     }
     if options.mode == GenmaiUpdateSettings.backgroundMode {
+      if GenmaiPackageInstaller.managedByHomebrew { exit(0) }
       NSApplication.shared.setActivationPolicy(.prohibited)
       Task {
         do {
